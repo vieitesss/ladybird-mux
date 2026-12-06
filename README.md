@@ -1,10 +1,10 @@
 # ladybird-mux
 
 Run [Ladybird](https://ladybird.org) in your terminal, with your own options
-saved in a config file. Turn on
-[ladybird-vim](https://github.com/vieitesss/ladybird-vim) for Vimium-style
-keys. In [Rex](https://www.superlogical.com/rex), open it from the command
-palette in a new tab.
+saved in a config file. Turn on Vimium-style keys to scroll, follow links with
+hints, search the page and open URLs without leaving the keyboard. In
+[Rex](https://www.superlogical.com/rex), open it from the command palette in a
+new tab.
 
 ## Requirements
 
@@ -15,10 +15,21 @@ palette in a new tab.
 
 ## Install
 
+With Homebrew:
+
+```sh
+brew install vieitesss/tap/ladybird-mux
+```
+
+From source:
+
 ```sh
 git clone https://github.com/vieitesss/ladybird-mux ~/.local/share/ladybird-mux
 ln -s ~/.local/share/ladybird-mux/ladybird-mux ~/.local/bin/ladybird-mux
 ```
+
+Keep `vimium.js` next to the `ladybird-mux` script. The script follows
+symlinks to find it.
 
 ## Usage
 
@@ -48,7 +59,7 @@ vim = true
 | Option | Default | Description |
 |---|---|---|
 | `args` | `[]` | Options passed to Ladybird before the command line's. Run `ladybird --help` for the full list. |
-| `vim` | `false` | Run `ladybird-vim` instead of Ladybird, for Vimium-style keys. `ladybird-vim` must be on `PATH`. |
+| `vim` | `false` | Turn on [Vimium-style keys](#keys). |
 
 Options often used in terminal mode:
 
@@ -62,18 +73,54 @@ Options often used in terminal mode:
 
 `ladybird-mux` exits with an error on unknown options and wrong types.
 
+## Keys
+
+With `vim = true`:
+
+| Keys | Action |
+|---|---|
+| `j` `k` | Scroll down / up |
+| `h` `l` | Scroll left / right |
+| `d` `u` | Half page down / up |
+| `gg` `G` | Go to top / bottom |
+| `H` `L` | History back / forward |
+| `r` | Reload |
+| `f` | Show hints for links, buttons and inputs |
+| `gi` | Focus the first text input |
+| `o` | Open a URL, or search DuckDuckGo |
+| `/` | Find in page |
+| `n` `N` | Next / previous match |
+| `Esc` | Leave a text input, close hints or the prompt |
+
+Ctrl and Alt combinations stay with Ladybird: `ctrl-l` opens the URL bar,
+`ctrl-r` reloads, `alt-←` / `alt-→` move through history and `ctrl-q` quits.
+
+Ladybird has no extension system. `ladybird-mux` starts Ladybird with its
+DevTools server on a free localhost port, then injects `vimium.js` into every
+page that loads.
+
+Limitations:
+
+- One tab. Hints open links in the current tab.
+- Hints do not reach elements inside iframes.
+- If injection fails, pages load without the keys. Errors go to
+  `ladybird-mux.log` in the system temporary directory.
+
 ## Rex
 
 Rex has no plugin system. ladybird-mux includes a Lua module that your Rex
 `init.lua` loads. It adds one action, **Open Ladybird Tab…**, to the command
 palette.
 
-Add these lines to `~/.config/rex/init.lua`:
+Add these lines to `~/.config/rex/init.lua`. For a source install:
 
 ```lua
 package.path = os.getenv("HOME") .. "/.local/share/ladybird-mux/rex/?.lua;" .. package.path
 require("ladybird_mux")
 ```
+
+For a Homebrew install, use `/opt/homebrew/opt/ladybird-mux/libexec/rex/?.lua`
+instead. On Intel Macs, use `/usr/local/opt/ladybird-mux/libexec/rex/?.lua`.
 
 Then reload the config:
 
@@ -84,8 +131,8 @@ rex config reload
 Run **Open Ladybird Tab…** from the command palette and type a URL. Leave
 it empty to open Ladybird's start page. Press `Esc` to cancel. The new tab
 opens in the current session, takes focus, and closes when Ladybird quits.
-It runs the `ladybird-mux` script from the same clone, so it uses the same
-config file.
+It runs the `ladybird-mux` script installed next to the module, so it uses the
+same config file.
 
 From the CLI, pass the URL to skip the question:
 
@@ -98,6 +145,13 @@ To bind a key, add a line after the `require` in `init.lua`:
 ```lua
 rex.bind("cmd+shift+b", "ladybird_tab")
 ```
+
+## Security
+
+With `vim = true`, Ladybird's DevTools server listens on `127.0.0.1` while
+Ladybird runs. Any process running as your user can connect to it and run
+JavaScript in your open pages. `ladybird-mux` holds the only connection
+Ladybird accepts, which limits this but does not remove it.
 
 ## License
 

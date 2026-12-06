@@ -7,14 +7,26 @@ Reads $XDG_CONFIG_HOME/ladybird-mux/config.toml, or
 ~/.config/ladybird-mux/config.toml, if it exists:
 
     args = ["--window-width", "1280"]  # Ladybird options, before the command line's
-    vim = true                         # run ladybird-vim for Vimium-style keys
+    vim = true                         # Vimium-style keys
 
 Set LADYBIRD to choose the Ladybird binary.
+
+Ladybird has no extensions, so with vim = true this starts it with its
+Firefox DevTools server on a free localhost port and injects vimium.js into
+every page that loads. Injection errors go to a log file, never to the
+terminal, because Ladybird owns the screen.
 """
+import json
 import os
 import shutil
+import socket
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 import tomllib
+import traceback
 
 MACOS_APP = "/Applications/Ladybird.app/Contents/MacOS/ladybird"
 CONFIG_PATH = os.path.join(
@@ -22,6 +34,8 @@ CONFIG_PATH = os.path.join(
     "ladybird-mux",
     "config.toml",
 )
+VIMIUM_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "vimium.js")
+LOG_PATH = os.path.join(tempfile.gettempdir(), "ladybird-mux.log")
 
 
 def fail(message):
@@ -60,15 +74,96 @@ def find_ladybird():
     return found
 
 
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Devtools:
+    """Minimal client for the Firefox remote debugging protocol: `length:json` packets."""
+
+    def __init__(self, port):
+        for _ in range(100):
+            try:
+                self.sock = socket.create_connection(("127.0.0.1", port))
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError(f"no DevTools server on port {port}")
+        self.buf = b""
+        self.recv()  # greeting from root
+
+    def send(self, packet):
+        data = json.dumps(packet).encode()
+        self.sock.sendall(str(len(data)).encode() + b":" + data)
+
+    def recv(self):
+        while b":" not in self.buf:
+            self.buf += self._read()
+        size, rest = self.buf.split(b":", 1)
+        size = int(size)
+        while len(rest) < size:
+            rest += self._read()
+        self.buf = rest[size:]
+        return json.loads(rest[:size])
+
+    def _read(self):
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise EOFError
+        return chunk
+
+    def wait_for(self, match):
+        while True:
+            packet = self.recv()
+            if match(packet):
+                return packet
+
+
+def inject_into_every_page(port, script):
+    devtools = Devtools(port)
+    devtools.send({"to": "root", "type": "listTabs"})
+    tab = devtools.wait_for(lambda p: "tabs" in p)["tabs"][0]["actor"]
+    devtools.send({"to": tab, "type": "getWatcher"})
+    watcher = devtools.wait_for(lambda p: p.get("from") == tab and "actor" in p)["actor"]
+    # Ladybird announces each new document as a new frame target with its own console.
+    devtools.send({"to": watcher, "type": "watchTargets", "targetType": "frame"})
+    while True:
+        packet = devtools.recv()
+        if packet.get("type") == "target-available-form":
+            console = packet["target"]["consoleActor"]
+            devtools.send({"to": console, "type": "evaluateJSAsync", "text": script})
+
+
+def injector(port, script):
+    try:
+        inject_into_every_page(port, script)
+    except EOFError:
+        pass  # Ladybird exited
+    except Exception:
+        with open(LOG_PATH, "a") as log:
+            traceback.print_exc(file=log)
+
+
 def main():
     args, vim = load_config()
-    if vim:
-        # ladybird-vim finds Ladybird and adds --headless=terminal itself.
-        program = shutil.which("ladybird-vim") or fail("vim = true, but ladybird-vim is not on PATH")
-        command = [program]
-    else:
-        command = [find_ladybird(), "--headless=terminal"]
-    os.execv(command[0], [*command, *args, *sys.argv[1:]])
+    ladybird = find_ladybird()
+    options = [*args, *sys.argv[1:]]
+    if not vim:
+        os.execv(ladybird, [ladybird, "--headless=terminal", *options])
+
+    with open(VIMIUM_PATH) as f:
+        script = f.read()
+    port = free_port()
+    browser = subprocess.Popen([ladybird, "--headless=terminal", f"--devtools={port}", *options])
+    threading.Thread(target=injector, args=(port, script), daemon=True).start()
+    while True:
+        try:
+            sys.exit(browser.wait())
+        except KeyboardInterrupt:
+            pass  # Ladybird handles the key itself
 
 
 if __name__ == "__main__":
