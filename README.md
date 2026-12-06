@@ -4,7 +4,7 @@ Run [Ladybird](https://ladybird.org) in your terminal, with your own options
 saved in a config file. Turn on Vimium-style keys to scroll, follow links with
 hints, search the page and open URLs without leaving the keyboard. In
 [Rex](https://www.superlogical.com/rex), open it from the command palette in a
-new tab.
+new tab, or switch to a page you already have open.
 
 ## Requirements
 
@@ -60,6 +60,7 @@ vim = true
 |---|---|---|
 | `args` | `[]` | Options passed to Ladybird before the command line's. Run `ladybird --help` for the full list. |
 | `vim` | `false` | Turn on [Vimium-style keys](#keys). |
+| `history` | `true` | Record the pages you visit, for the [Rex prompt](#rex). |
 
 Options often used in terminal mode:
 
@@ -72,6 +73,18 @@ Options often used in terminal mode:
 | `--temporary-profile` | Use a profile that is removed when Ladybird quits. |
 
 `ladybird-mux` exits with an error on unknown options and wrong types.
+
+## History
+
+With `history = true`, `ladybird-mux` records the URL of every page Ladybird
+loads, including links you follow, in
+`$XDG_STATE_HOME/ladybird-mux/history`, or
+`~/.local/state/ladybird-mux/history` if `XDG_STATE_HOME` is not set. It
+records `http`, `https` and `file` URLs only, and keeps the newest 1000. Named
+profiles share one history. With `--temporary-profile`, nothing is recorded.
+
+Ladybird's own history stays empty in terminal mode, so `ladybird-mux` keeps
+its own. Delete the file to clear it. Set `history = false` to stop recording.
 
 ## Keys
 
@@ -104,7 +117,8 @@ Limitations:
 - One tab. Hints open links in the current tab.
 - Hints do not reach elements inside iframes.
 - If injection fails, pages load without the keys. Errors go to
-  `ladybird-mux.log` in the system temporary directory.
+  `ladybird-mux.log` in the system temporary directory. Recording errors go
+  there too.
 
 ## Rex
 
@@ -128,13 +142,25 @@ Then reload the config:
 rex config reload
 ```
 
-Run **Open Ladybird Tab…** from the command palette and type a URL. Leave
-it empty to open Ladybird's start page. Press `Esc` to cancel. The new tab
-opens in the current session, takes focus, and closes when Ladybird quits.
-It runs the `ladybird-mux` script installed next to the module, so it uses the
-same config file.
+Run **Open Ladybird Tab…** from the command palette. It lists:
 
-From the CLI, pass the URL to skip the question:
+- The Ladybird tabs open in any session, each by the page it shows now, with
+  the session's name. Choose one to switch to it.
+- Your [history](#history), newest first. Choose an entry to open it in a new
+  tab, even if a tab already shows it.
+
+Type to filter the list. The last row, **Open in New Tab**, opens exactly what
+you typed, and is chosen when you press `Enter` without moving to another row.
+Leave the text empty to open Ladybird's start page. Press `Esc` to cancel.
+
+A new tab opens in the current session, takes focus, and closes when Ladybird
+quits. It runs the `ladybird-mux` script installed next to the module, so it
+uses the same config file. With `history = false`, the list is empty.
+
+A tab is listed by the last page that loaded in it. Pages that change their URL
+without loading, such as many single-page apps, keep the URL they loaded with.
+
+From the CLI, pass the URL to skip the prompt and always open a new tab:
 
 ```sh
 rex do ladybird_tab url=https://example.com
@@ -148,10 +174,11 @@ rex.bind("cmd+shift+b", "ladybird_tab")
 
 ## Security
 
-With `vim = true`, Ladybird's DevTools server listens on `127.0.0.1` while
-Ladybird runs. Any process running as your user can connect to it and run
+With `vim = true` or `history = true`, the default, Ladybird's DevTools server
+listens on `127.0.0.1` while Ladybird runs. Any process running as your user can connect to it and run
 JavaScript in your open pages. `ladybird-mux` holds the only connection
-Ladybird accepts, which limits this but does not remove it.
+Ladybird accepts, which limits this but does not remove it. Set both options to
+`false` to keep the port closed.
 
 ## License
 

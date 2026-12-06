@@ -5,8 +5,11 @@
 --   package.path = "/path/to/ladybird-mux/rex/?.lua;" .. package.path
 --   require("ladybird_mux")
 --
--- The action opens a new tab in the current session that runs the
--- ladybird-mux script from this repository, so it reads the same config file.
+-- The action asks for a URL with a prompt that lists the open Ladybird tabs,
+-- from every session, and the history. Choosing a tab switches to it. Choosing
+-- a history entry, or the typed text, opens a new tab in the current session.
+-- The tab runs the ladybird-mux script from this repository, so it reads the
+-- same config file, and the script supplies the tabs and history.
 
 -- The script sits one directory above this file. Rex names a required file's
 -- chunk by its bare path; standard Lua prefixes it with "@".
@@ -14,17 +17,104 @@ local REPO = debug.getinfo(1, "S").source:match("^@?(.*)/rex/[^/]*$")
 	or error("ladybird_mux: load it from the repository's rex directory with package.path", 0)
 local SCRIPT = REPO .. "/ladybird-mux"
 
+-- Programs the script needs are found only through the login shell: the
+-- server's own PATH has no Homebrew.
+local function entries()
+	local shell = os.getenv("SHELL") or "/bin/sh"
+	local result, err = rex.exec({ shell, "-l", "-c", 'exec "$0" --entries', SCRIPT })
+	if result == nil then error("ladybird_mux: " .. tostring(err), 0) end
+	if not result.ok then error("ladybird_mux: " .. result.stderr, 0) end
+	return rex.json.decode(result.stdout)
+end
+
+-- The open tabs whose blocks still exist, with the session and window of
+-- each, in the order ladybird-mux listed them.
+local function open_tabs(tabs)
+	if #tabs == 0 then return {} end
+	local queries = {}
+	for i, tab in ipairs(tabs) do queries[i] = tab.block_id end
+	local resolved, err = rex.call("target.resolve", { queries = queries, kinds = { "block" } })
+	if resolved == nil then error(err, 0) end
+	local labels = {}
+	for _, session in ipairs((rex.call("session.list") or {}).sessions or {}) do
+		labels[session.session_id] = session.label
+	end
+	local open = {}
+	for i, result in ipairs(resolved.results) do
+		if result.status == "resolved" then
+			local target = result.target
+			table.insert(open, {
+				url        = tabs[i].url,
+				block_id   = target.block_id,
+				window_id  = target.window_id,
+				session_id = target.session_id,
+				session    = labels[target.session_id],
+			})
+		end
+	end
+	return open
+end
+
+-- Show a window in the app that ran the action. Without a client (a script)
+-- there is no app to switch.
+local function show(ctx, session_id, window_id)
+	if ctx.client_id ~= nil then
+		rex.client.queue("session.select", { session_id = session_id, window_id = window_id })
+	end
+end
+
+-- Ask which tab or URL to open: open tabs first, then the history, newest
+-- first. The person may also type a URL of their own. Returns the open tab
+-- to switch to, or nil and the URL to open in a new tab, or nothing when
+-- cancelled.
+local function ask()
+	local listed = entries()
+	local tabs = open_tabs(listed.tabs)
+	local items, chosen_tabs = {}, {}
+	for _, tab in ipairs(tabs) do
+		local id = "tab:" .. tab.block_id
+		chosen_tabs[id] = tab
+		table.insert(items, { id = id, title = tab.url, icon = "terminal", detail = tab.session })
+	end
+	for _, url in ipairs(listed.history) do
+		table.insert(items, { id = "url:" .. url, title = url, icon = "globe" })
+	end
+
+	local selected, why, detail = rex.ui.pick{
+		title       = "Open in Ladybird",
+		placeholder = "URL",
+		confirm     = "Open in New Tab",
+		allow_other = true,
+		items       = items,
+	}
+	if selected == nil then
+		if why == "cancelled" then return end
+		error("ladybird_mux: " .. tostring(why) .. (detail and ": " .. detail or ""), 0)
+	end
+	if type(selected) == "table" then return nil, selected.text end
+	if chosen_tabs[selected] then return chosen_tabs[selected] end
+	return nil, selected:sub(#"url:" + 1)
+end
+
+local function switch_to(ctx, tab)
+	local _, err = rex.call("session.focus_block", { session_id = tab.session_id, block_id = tab.block_id })
+	if err ~= nil then error(err, 0) end
+	show(ctx, tab.session_id, tab.window_id)
+end
+
 rex.action{
 	name        = "ladybird_tab",
 	title       = "Open Ladybird Tab…",
-	description = "Open a URL in Ladybird's terminal mode, in a new tab",
-	keywords    = "browser web url ladybird",
+	description = "Switch to a Ladybird tab, or open a URL in Ladybird's terminal mode in a new tab",
+	keywords    = "browser web url ladybird history",
 	args        = { url = "string?" },
 	run         = function(ctx, args)
-		-- Ask for a URL unless the caller passed one. Cancelling opens nothing.
+		-- Ask unless the caller passed a URL. Cancelling opens nothing.
 		local url = args.url
 		if url == nil then
-			url = rex.ui.input{ title = "Open in Ladybird", placeholder = "URL", confirm = "Open" }
+			local tab
+			tab, url = ask()
+			if tab ~= nil then return switch_to(ctx, tab) end
 			if url == nil then return end
 		end
 
@@ -34,8 +124,7 @@ rex.action{
 		if url ~= "" then table.insert(command, url) end
 
 		-- The command runs through the login shell, so programs the script
-		-- needs are found on the user's PATH (the server's own PATH has no
-		-- Homebrew).
+		-- needs are found on the user's PATH.
 		local window, err = rex.session.new_window{
 			window_label = "Ladybird",
 			focus        = true,
@@ -47,13 +136,7 @@ rex.action{
 		if err ~= nil then error(err, 0) end
 
 		-- focus only marks the window active in the session; ask the app that
-		-- ran the action to show it. Without a client (a script) there is no
-		-- app to switch.
-		if ctx.client_id ~= nil then
-			rex.client.queue("session.select", {
-				session_id = ctx.session_id,
-				window_id  = window.window_id,
-			})
-		end
+		-- ran the action to show it.
+		show(ctx, ctx.session_id, window.window_id)
 	end,
 }

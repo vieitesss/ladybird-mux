@@ -2,20 +2,27 @@
 """Run Ladybird in terminal mode with options from a config file.
 
 Usage: ladybird-mux [LADYBIRD-OPTIONS...] [URL...]
+       ladybird-mux --entries
 
 Reads $XDG_CONFIG_HOME/ladybird-mux/config.toml, or
 ~/.config/ladybird-mux/config.toml, if it exists:
 
     args = ["--window-width", "1280"]  # Ladybird options, before the command line's
     vim = true                         # Vimium-style keys
+    history = true                     # record visited pages (the default)
 
 Set LADYBIRD to choose the Ladybird binary.
 
-Ladybird has no extensions, so with vim = true this starts it with its
-Firefox DevTools server on a free localhost port and injects vimium.js into
-every page that loads. Injection errors go to a log file, never to the
-terminal, because Ladybird owns the screen.
+Ladybird has no extensions, so with vim or history on this starts it with its
+Firefox DevTools server on a free localhost port and watches every page that
+loads: it injects vimium.js, and records the page's URL in the history and in
+this Rex tab's record. Errors go to a log file, never to the terminal, because
+Ladybird owns the screen.
+
+--entries prints the open Rex tabs and the history as JSON, for the Rex
+module's prompt.
 """
+import contextlib
 import json
 import os
 import shutil
@@ -36,6 +43,16 @@ CONFIG_PATH = os.path.join(
 )
 VIMIUM_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "vimium.js")
 LOG_PATH = os.path.join(tempfile.gettempdir(), "ladybird-mux.log")
+STATE_DIR = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+    "ladybird-mux",
+)
+# One visited URL per line, oldest first. Only these schemes are worth reopening.
+HISTORY_PATH = os.path.join(STATE_DIR, "history")
+HISTORY_LIMIT = 1000
+HISTORY_SCHEMES = ("http:", "https:", "file:")
+# One JSON file per Rex tab running ladybird-mux, named by its block ID.
+TABS_DIR = os.path.join(STATE_DIR, "tabs")
 
 
 def fail(message):
@@ -47,10 +64,10 @@ def load_config():
         with open(CONFIG_PATH, "rb") as f:
             config = tomllib.load(f)
     except FileNotFoundError:
-        return [], False
+        return [], False, True
     except tomllib.TOMLDecodeError as e:
         fail(f"{CONFIG_PATH}: {e}")
-    unknown = set(config) - {"args", "vim"}
+    unknown = set(config) - {"args", "vim", "history"}
     if unknown:
         fail(f"{CONFIG_PATH}: unknown option {', '.join(sorted(unknown))}")
     args = config.get("args", [])
@@ -59,7 +76,10 @@ def load_config():
     vim = config.get("vim", False)
     if not isinstance(vim, bool):
         fail(f"{CONFIG_PATH}: vim must be true or false")
-    return args, vim
+    history = config.get("history", True)
+    if not isinstance(history, bool):
+        fail(f"{CONFIG_PATH}: history must be true or false")
+    return args, vim, history
 
 
 def find_ladybird():
@@ -122,7 +142,100 @@ class Devtools:
                 return packet
 
 
-def inject_into_every_page(port, script):
+def write_atomically(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temporary = f"{path}.{os.getpid()}"
+    with open(temporary, "w") as f:
+        f.write(text)
+    os.replace(temporary, path)
+
+
+def read_history():
+    """History entries, newest first, each URL once."""
+    try:
+        with open(HISTORY_PATH) as f:
+            urls = f.read().splitlines()
+    except FileNotFoundError:
+        return []
+    return list(dict.fromkeys(reversed(urls)))
+
+
+def compact_history():
+    """Drop repeated URLs and all but the newest HISTORY_LIMIT entries.
+
+    A visit another ladybird-mux records while this runs can be lost.
+    """
+    entries = read_history()
+    if entries:
+        write_atomically(HISTORY_PATH, "".join(f"{url}\n" for url in reversed(entries[:HISTORY_LIMIT])))
+
+
+def read_tabs():
+    """Tab records of running ladybird-mux processes, latest visit first.
+
+    Records left by a process that died without cleaning up are removed.
+    """
+    try:
+        names = os.listdir(TABS_DIR)
+    except FileNotFoundError:
+        return []
+    tabs = []
+    for name in names:
+        path = os.path.join(TABS_DIR, name)
+        try:
+            with open(path) as f:
+                record = json.load(f)
+            tab = {"block_id": name, "url": str(record["url"]), "visited": float(record["visited"])}
+            os.kill(record["pid"], 0)
+        except PermissionError:
+            pass  # the process exists, as another user
+        except (OSError, ValueError, KeyError, TypeError):
+            with contextlib.suppress(OSError):
+                os.remove(path)
+            continue
+        tabs.append(tab)
+    tabs.sort(key=lambda tab: tab["visited"], reverse=True)
+    return tabs
+
+
+def print_entries():
+    _, _, history = load_config()
+    print(json.dumps({"tabs": read_tabs(), "history": read_history()}) if history else '{"tabs": [], "history": []}')
+
+
+class Visits:
+    """Records each page a tab loads: in the history, and as this tab's current URL."""
+
+    def __init__(self, history, tab_path):
+        self.history = history
+        self.tab_path = tab_path
+        # The watcher thread may still record while main closes.
+        self.lock = threading.Lock()
+        self.closed = False
+
+    def record(self, url):
+        with self.lock:
+            if not self.closed:
+                self._record(url)
+
+    def _record(self, url):
+        if self.history and url.startswith(HISTORY_SCHEMES):
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(HISTORY_PATH, "a") as f:
+                f.write(f"{url}\n")
+        if self.tab_path:
+            record = {"url": url, "pid": os.getpid(), "visited": time.time()}
+            write_atomically(self.tab_path, json.dumps(record))
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            if self.tab_path:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(self.tab_path)
+
+
+def watch_pages(port, script, visits):
     devtools = Devtools(port)
     devtools.send({"to": "root", "type": "listTabs"})
     tab = devtools.wait_for(lambda p: "tabs" in p)["tabs"][0]["actor"]
@@ -133,13 +246,16 @@ def inject_into_every_page(port, script):
     while True:
         packet = devtools.recv()
         if packet.get("type") == "target-available-form":
-            console = packet["target"]["consoleActor"]
-            devtools.send({"to": console, "type": "evaluateJSAsync", "text": script})
+            target = packet["target"]
+            if script:
+                devtools.send({"to": target["consoleActor"], "type": "evaluateJSAsync", "text": script})
+            if visits:
+                visits.record(target["url"])
 
 
-def injector(port, script):
+def watcher(port, script, visits):
     try:
-        inject_into_every_page(port, script)
+        watch_pages(port, script, visits)
     except EOFError:
         pass  # Ladybird exited
     except Exception:
@@ -148,22 +264,39 @@ def injector(port, script):
 
 
 def main():
-    args, vim = load_config()
+    if sys.argv[1:] == ["--entries"]:
+        print_entries()
+        return
+    args, vim, history = load_config()
     ladybird = find_ladybird()
     options = [*args, *sys.argv[1:]]
-    if not vim:
+    if not vim and not history:
         os.execv(ladybird, [ladybird, "--headless=terminal", *options])
 
-    with open(VIMIUM_PATH) as f:
-        script = f.read()
+    script = None
+    if vim:
+        with open(VIMIUM_PATH) as f:
+            script = f.read()
+    visits = None
+    if history:
+        # A temporary profile keeps no history, but its tab is still listed.
+        temporary = "--temporary-profile" in options
+        block = os.environ.get("REX_BLOCK")
+        visits = Visits(not temporary, block and os.path.join(TABS_DIR, block))
+        if not temporary:
+            compact_history()
     port = free_port()
     browser = subprocess.Popen([ladybird, "--headless=terminal", f"--devtools={port}", *options])
-    threading.Thread(target=injector, args=(port, script), daemon=True).start()
-    while True:
-        try:
-            sys.exit(browser.wait())
-        except KeyboardInterrupt:
-            pass  # Ladybird handles the key itself
+    threading.Thread(target=watcher, args=(port, script, visits), daemon=True).start()
+    try:
+        while True:
+            try:
+                sys.exit(browser.wait())
+            except KeyboardInterrupt:
+                pass  # Ladybird handles the key itself
+    finally:
+        if visits:
+            visits.close()
 
 
 if __name__ == "__main__":
