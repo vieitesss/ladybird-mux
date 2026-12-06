@@ -5,13 +5,19 @@
 --   package.path = "/path/to/ladybird-mux/rex/?.lua;" .. package.path
 --   require("ladybird_mux")
 --
--- The action opens a new tab in the current session that runs ladybird-vim,
--- so Ladybird starts in terminal mode with Vimium-style keys.
+-- The action opens a new tab in the current session that runs the
+-- ladybird-mux script from this repository, so it reads the same config file.
+
+-- The script sits one directory above this file. Rex names a required file's
+-- chunk by its bare path; standard Lua prefixes it with "@".
+local REPO = debug.getinfo(1, "S").source:match("^@?(.*)/rex/[^/]*$")
+	or error("ladybird_mux: load it from the repository's rex directory with package.path", 0)
+local SCRIPT = REPO .. "/ladybird-mux"
 
 rex.action{
 	name        = "ladybird_tab",
 	title       = "Open Ladybird Tab…",
-	description = "Open a URL in Ladybird with Vimium-style keys, in a new tab",
+	description = "Open a URL in Ladybird's terminal mode, in a new tab",
 	keywords    = "browser web url ladybird",
 	args        = { url = "string?" },
 	run         = function(ctx, args)
@@ -24,12 +30,13 @@ rex.action{
 
 		-- An empty URL opens Ladybird's start page.
 		url = url:match("^%s*(.-)%s*$")
-		local command = { "ladybird-vim" }
+		local command = { SCRIPT }
 		if url ~= "" then table.insert(command, url) end
 
-		-- The command runs through the login shell, so ladybird-vim is found on
-		-- the user's PATH (the server's own PATH has no Homebrew).
-		local _, err = rex.session.new_window{
+		-- The command runs through the login shell, so programs the script
+		-- needs are found on the user's PATH (the server's own PATH has no
+		-- Homebrew).
+		local window, err = rex.session.new_window{
 			window_label = "Ladybird",
 			focus        = true,
 			layout       = rex.layout.block{
@@ -38,5 +45,15 @@ rex.action{
 			},
 		}
 		if err ~= nil then error(err, 0) end
+
+		-- focus only marks the window active in the session; ask the app that
+		-- ran the action to show it. Without a client (a script) there is no
+		-- app to switch.
+		if ctx.client_id ~= nil then
+			rex.client.queue("session.select", {
+				session_id = ctx.session_id,
+				window_id  = window.window_id,
+			})
+		end
 	end,
 }

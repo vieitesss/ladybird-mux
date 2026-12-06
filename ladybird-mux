@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Run Ladybird in terminal mode with options from a config file.
+
+Usage: ladybird-mux [LADYBIRD-OPTIONS...] [URL...]
+
+Reads $XDG_CONFIG_HOME/ladybird-mux/config.toml, or
+~/.config/ladybird-mux/config.toml, if it exists:
+
+    args = ["--window-width", "1280"]  # Ladybird options, before the command line's
+    vim = true                         # run ladybird-vim for Vimium-style keys
+
+Set LADYBIRD to choose the Ladybird binary.
+"""
+import os
+import shutil
+import sys
+import tomllib
+
+MACOS_APP = "/Applications/Ladybird.app/Contents/MacOS/ladybird"
+CONFIG_PATH = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+    "ladybird-mux",
+    "config.toml",
+)
+
+
+def fail(message):
+    sys.exit(f"ladybird-mux: {message}")
+
+
+def load_config():
+    try:
+        with open(CONFIG_PATH, "rb") as f:
+            config = tomllib.load(f)
+    except FileNotFoundError:
+        return [], False
+    except tomllib.TOMLDecodeError as e:
+        fail(f"{CONFIG_PATH}: {e}")
+    unknown = set(config) - {"args", "vim"}
+    if unknown:
+        fail(f"{CONFIG_PATH}: unknown option {', '.join(sorted(unknown))}")
+    args = config.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        fail(f"{CONFIG_PATH}: args must be a list of strings")
+    vim = config.get("vim", False)
+    if not isinstance(vim, bool):
+        fail(f"{CONFIG_PATH}: vim must be true or false")
+    return args, vim
+
+
+def find_ladybird():
+    found = (
+        os.environ.get("LADYBIRD")
+        or shutil.which("ladybird")
+        or shutil.which("Ladybird")
+        or (MACOS_APP if os.path.exists(MACOS_APP) else None)
+    )
+    if not found:
+        fail("Ladybird not found; install it or set LADYBIRD to its binary")
+    return found
+
+
+def main():
+    args, vim = load_config()
+    if vim:
+        # ladybird-vim finds Ladybird and adds --headless=terminal itself.
+        program = shutil.which("ladybird-vim") or fail("vim = true, but ladybird-vim is not on PATH")
+        command = [program]
+    else:
+        command = [find_ladybird(), "--headless=terminal"]
+    os.execv(command[0], [*command, *args, *sys.argv[1:]])
+
+
+if __name__ == "__main__":
+    main()
