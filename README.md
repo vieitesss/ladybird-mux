@@ -70,6 +70,7 @@ Options often used in terminal mode:
 | `--window-width PIXELS` | Viewport width. Default `800`. |
 | `--window-height PIXELS` | Viewport height. Default `600`. |
 | `--device-pixel-ratio RATIO` | Device pixel ratio. On macOS, `ladybird-mux` uses the scale of the screen with the focused window, so a Retina display gets `2` and most external monitors get `1`. Elsewhere the default is `1`. Set it to override. |
+| `--max-site-request-servers COUNT` | How many `ladybird-net` processes Ladybird may start for the sites it visits. `ladybird-mux` passes `0`, which shares one network process for all sites, to save one process per site. Set a count to override. |
 | `--profile NAME` | Use or create a named profile. |
 | `--temporary-profile` | Use a profile that is removed when Ladybird quits. |
 

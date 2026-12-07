@@ -178,6 +178,19 @@ def with_device_pixel_ratio(options):
     return ["--device-pixel-ratio", f"{scale:g}", *options]
 
 
+def with_shared_request_server(options):
+    """Options with one RequestServer for every site, unless they set a count.
+
+    By default Ladybird starts a ladybird-net process for each site a tab
+    visits. Terminal mode shows one tab, so they buy little isolation and cost
+    a process each.
+    """
+    flag = "--max-site-request-servers"
+    if any(o == flag or o.startswith(f"{flag}=") for o in options):
+        return options
+    return [flag, "0", *options]
+
+
 # Runs in this tab's block. The block's owner is the Rex app that opened it;
 # a block opened from the CLI has none, so no app is asked to show it.
 FOCUS_SCRIPT = """
@@ -484,7 +497,7 @@ def main():
     rex_tab = sys.argv[1:2] == ["--rex-tab"]
     args, vim, history, focus = load_config()
     ladybird = find_ladybird()
-    options = with_device_pixel_ratio([*args, *sys.argv[2 if rex_tab else 1:]])
+    options = with_shared_request_server(with_device_pixel_ratio([*args, *sys.argv[2 if rex_tab else 1:]]))
     if rex_tab and focus:
         focus_rex_tab()
     if not vim and not history:
