@@ -1,9 +1,11 @@
--- ladybird-mux for Rex: adds the "Open Ladybird Tab…" action.
+-- ladybird-mux for Rex: adds the "Open Ladybird Tab…" action, and can bind
+-- keys that send ⌘ shortcuts to Ladybird.
 --
 -- Load it from init.lua:
 --
 --   package.path = "/path/to/ladybird-mux/rex/?.lua;" .. package.path
---   require("ladybird_mux")
+--   local ladybird_mux = require("ladybird_mux")
+--   ladybird_mux.bind_cmd_keys("ctrl+alt")  -- optional
 --
 -- The action asks for a URL with a prompt that lists the open Ladybird tabs,
 -- from every session, and the history. Choosing a tab switches to it. Choosing
@@ -142,3 +144,55 @@ rex.action{
 		if err ~= nil then error(err, 0) end
 	end,
 }
+
+local M = {}
+
+local TERMINAL = "com.superlogical.terminal"
+local LETTERS = "abcdefghijklmnopqrstuvwxyz"
+
+-- Whether the block's terminal runs Ladybird in the foreground, through
+-- ladybird-mux (a Python script) or directly.
+local function runs_ladybird(block_id)
+	if block_id == nil then return false end
+	local ok, process = pcall(rex.block.call, TERMINAL, "process", { block_id = block_id })
+	local foreground = ok and type(process) == "table" and process.foreground
+	if type(foreground) ~= "table" then return false end
+	local script = type(foreground.script) == "string" and foreground.script:match("[^/]*$")
+	local name = type(foreground.name) == "string" and foreground.name:lower()
+	return script == "ladybird-mux" or name == "ladybird"
+end
+
+-- Rex takes ⌘ keys for itself before the terminal sees them, so a page in
+-- Ladybird never gets ⌘K or ⌘⇧Y. bind_cmd_keys binds mods plus each letter,
+-- with or without shift: in a Ladybird tab the key reaches Ladybird as ⌘ plus
+-- that letter, with the same shift. Elsewhere the key goes to the terminal
+-- unchanged. Digits and other keys keep their bindings.
+function M.bind_cmd_keys(mods)
+	local remap = {}
+	for mod in tostring(mods):gmatch("[^+]+") do remap[mod] = true end
+	if next(remap) == nil or remap.super or remap.cmd or remap.shift then
+		error("ladybird_mux.bind_cmd_keys: mods must name modifiers other than cmd and shift, such as \"ctrl+alt\"", 2)
+	end
+	local function send_cmd(ctx, ev)
+		if not runs_ladybird(ctx.block_id) then return false end
+		local payload = {}
+		for field, value in pairs(ev.payload) do payload[field] = value end
+		local shift = ("+" .. ev.payload.mods .. "+"):find("+shift+", 1, true)
+		payload.mods = shift and "shift+super" or "super"
+		payload.consumed_mods = ""
+		payload.text = ""
+		local _, err = rex.call("block.event", {
+			session_id = ctx.session_id,
+			block_id   = ctx.block_id,
+			event      = { type = "key", payload = payload },
+		})
+		if err ~= nil then error(err, 0) end
+		return true
+	end
+	for letter in LETTERS:gmatch(".") do
+		rex.bind(mods .. "+" .. letter, send_cmd)
+		rex.bind(mods .. "+shift+" .. letter, send_cmd)
+	end
+end
+
+return M

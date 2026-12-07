@@ -224,6 +224,27 @@ To bind a key, add a line after the `require` in `init.lua`:
 rex.bind("cmd+shift+b", "ladybird_tab")
 ```
 
+### ⌘ keys
+
+Rex keeps ⌘ shortcuts such as ⌘K, ⌘P and ⌘F for itself, so pages in Ladybird
+never get them. To send them, choose other modifiers to stand in for ⌘ in
+Ladybird tabs:
+
+```lua
+local ladybird_mux = require("ladybird_mux")
+ladybird_mux.bind_cmd_keys("ctrl+alt")
+```
+
+In a Ladybird tab, `ctrl+alt` plus a letter now reaches the page as ⌘ plus that
+letter: ⌃⌥K sends ⌘K, and ⌃⌥⇧Y sends ⌘⇧Y. In other tabs, the keys reach the
+terminal unchanged. Only letters are bound, so `ctrl+alt` with a digit keeps
+its own binding. A later binding of the same key in `init.lua` replaces this
+one.
+
+Pick modifiers your keyboard layout doesn't use to type characters. On many
+layouts `alt` alone types symbols such as `@` and `#`, so `"alt"` would take
+those away.
+
 ## Security
 
 With `vim`, `history` or `clipboard` set to `true`, Ladybird's DevTools server
