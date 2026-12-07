@@ -62,6 +62,7 @@ vim = true
 | `vim` | `false` | Turn on [Vimium-style keys](#keys). |
 | `history` | `true` | Record the pages you visit, for the [Rex prompt](#rex). |
 | `focus` | `true` | Switch to the new tab that the [Rex prompt](#rex) opens. Set `false` to open it in the background. |
+| `clipboard` | `true` | Let pages copy text to the system [clipboard](#clipboard). |
 
 Options often used in terminal mode:
 
@@ -87,6 +88,18 @@ profiles share one history. With `--temporary-profile`, nothing is recorded.
 
 Ladybird's own history stays empty in terminal mode, so `ladybird-mux` keeps
 its own. Delete the file to clear it. Set `history = false` to stop recording.
+
+## Clipboard
+
+Pages copy text with `navigator.clipboard.writeText`, for example from a Copy
+button. In terminal mode, Ladybird keeps that text to itself. With
+`clipboard = true`, the default, `ladybird-mux` also sends the text to the
+terminal with OSC 52, and the terminal puts it on the system clipboard. Rex,
+kitty and Ghostty support OSC 52. Some terminals ask first, or need it turned
+on.
+
+`navigator.clipboard.write` and `document.execCommand("copy")` still copy
+inside Ladybird only.
 
 ## Keys
 
@@ -185,7 +198,7 @@ config file says. `F` in a Ladybird tab does this, in the tab's own session.
 
 Terminal mode shows only Ladybird's first tab. A link with `target="_blank"`,
 or a button that calls `window.open`, opens a tab you can't see. In Rex, with
-`vim = true` or `history = true`, `ladybird-mux` moves each of these to a new
+`vim`, `history` or `clipboard` set to `true`, `ladybird-mux` moves each of these to a new
 Ladybird tab. The new tab takes focus unless you set `focus = false`, and
 `ladybird-mux` closes the hidden tab.
 
@@ -196,7 +209,7 @@ you sign in may work, because Ladybirds that use the same profile share its
 cookie store.
 
 Sites that sign in with Firebase's popup, such as monkeytype.com, are an
-exception. With `vim = true` or `history = true`, in Rex or not,
+exception. With `vim`, `history` or `clipboard` set to `true`, in Rex or not,
 `ladybird-mux` sends the page itself to the sign-in page instead of opening a
 popup. When the sign-in finishes, the site loads again and Firebase signs you
 in. Sign-in buttons that Google draws inside an iframe still open a popup.
@@ -213,15 +226,18 @@ rex.bind("cmd+shift+b", "ladybird_tab")
 
 ## Security
 
-With `vim = true` or `history = true`, the default, Ladybird's DevTools server
-listens on `127.0.0.1` while Ladybird runs. Any process running as your user can connect to it and run
+With `vim`, `history` or `clipboard` set to `true`, Ladybird's DevTools server
+listens on `127.0.0.1` while Ladybird runs. `history` and `clipboard` are
+`true` by default. Any process running as your user can connect to it and run
 JavaScript in your open pages. `ladybird-mux` holds the only connection
-Ladybird accepts, which limits this but does not remove it. Set both options to
-`false` to keep the port closed.
+Ladybird accepts, which limits this but does not remove it. Set all three
+options to `false` to keep the port closed.
 
-In Rex with `vim = true`, `F` sends the chosen link through the page's console.
-A page that wraps `console.log` can see the message and then open tabs with
-`http`, `https` or `file` URLs of its choice.
+`F` and the clipboard send their messages through the page's console, with a
+token that ordinary logging can't match. A page that wraps `console.log` can
+see the token. In Rex with `vim = true`, it can then open tabs with `http`,
+`https` or `file` URLs of its choice. With `clipboard = true`, it can set your
+clipboard at any time, even without a click or key press.
 
 In Rex, a page that opens a window gets a new Rex tab, as described in
 [New windows](#new-windows). Ladybird's popup blocker allows this only after

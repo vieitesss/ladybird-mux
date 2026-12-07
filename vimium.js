@@ -13,7 +13,7 @@
 //
 // The file evaluates to a function; ladybird-mux calls it with the options.
 // newTabToken, set only inside Rex, enables F: the chosen link is logged to the
-// console as [newTabToken, url], where ladybird-mux watches for it.
+// console as [newTabToken, "open", url], where ladybird-mux watches for it.
 (({ newTabToken }) => {
   if (window.__ladybirdVimium) return;
   window.__ladybirdVimium = true;
@@ -60,7 +60,7 @@
     // This script can't reach into a cross-origin iframe, such as Google's sign-in
     // button, so the iframe gets the hint, and choosing it focuses it for Tab and Enter.
     commands.F = () => showHints("a[href], iframe",
-      (el) => el.tagName === "IFRAME" ? el.focus() : log(newTabToken, el.href),
+      (el) => el.tagName === "IFRAME" ? el.focus() : log(newTabToken, "open", el.href),
       (el) => el.tagName === "IFRAME" || NEW_TAB_PROTOCOLS.includes(el.protocol));
   }
 

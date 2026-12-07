@@ -12,6 +12,7 @@ Reads $XDG_CONFIG_HOME/ladybird-mux/config.toml, or
     vim = true                         # Vimium-style keys
     history = true                     # record visited pages (the default)
     focus = true                       # Rex tabs from the prompt take focus (the default)
+    clipboard = true                   # pages can copy to the system clipboard (the default)
 
 Set LADYBIRD to choose the Ladybird binary.
 
@@ -19,17 +20,24 @@ Without --device-pixel-ratio in the config or on the command line, on macOS
 this passes the backing scale factor of the screen with the focused window, so
 pages keep their size on Retina and non-Retina displays alike.
 
-Ladybird has no extensions, so with vim or history on this starts it with its
-Firefox DevTools server on a free localhost port and watches every page that
-loads: it injects vimium.js, and records the page's URL in the history and in
-this Rex tab's record. Inside Rex, vim's F logs the chosen link to the page's
-console, and this opens it in a new background tab with the Rex module's
-ladybird_tab action. Terminal mode shows only Ladybird's first tab, so inside
-Rex this also moves each tab a page opens, with target=_blank or window.open,
-to a new Rex tab with the same action, and closes it in Ladybird. Firebase's
-popup sign-in can't work that way, so every page also gets FIREBASE_SCRIPT,
-which turns it into Firebase's redirect sign-in in the same tab. Errors go to
-a log file, never to the terminal, because Ladybird owns the screen.
+Ladybird has no extensions, so with vim, history or clipboard on this starts it
+with its Firefox DevTools server on a free localhost port and watches every page
+that loads: it injects vimium.js and the clipboard script, and records the
+page's URL in the history and in this Rex tab's record. The injected scripts
+send messages by logging [token, kind, value] to the page's console:
+
+    open  Inside Rex, vim's F chose a link. This opens it in a new background
+          tab with the Rex module's ladybird_tab action.
+    copy  The page called navigator.clipboard.writeText. Ladybird's terminal
+          mode keeps that copy to itself, so this sends the text to the
+          terminal with OSC 52, which sets the system clipboard.
+
+Terminal mode shows only Ladybird's first tab, so inside Rex this also moves
+each tab a page opens, with target=_blank or window.open, to a new Rex tab with
+the same action, and closes it in Ladybird. Firebase's popup sign-in can't work
+that way, so every page also gets FIREBASE_SCRIPT, which turns it into
+Firebase's redirect sign-in in the same tab. Errors go to a log file, never to
+the terminal, because Ladybird owns the screen.
 
 --entries prints the open Rex tabs and the history as JSON, for the Rex
 module's prompt.
@@ -38,6 +46,7 @@ module's prompt.
 focuses the tab and shows it in the Rex app that opened it. The tab does this
 itself, because the app can only show a window it already knows about.
 """
+import base64
 import contextlib
 import json
 import os
@@ -108,6 +117,19 @@ FIREBASE_SCRIPT = """(() => {
 # Ladybird numbers every view it creates, tab or not, from one counter, so a
 # view that closes between polls leaves a gap. Each poll looks this many IDs ahead.
 TAB_POLL_IDS = 8
+# Evaluates to a function that ladybird-mux calls with the message token. It
+# keeps writeText's own behaviour and promise, and sends a copy only once the
+# write succeeds.
+CLIPBOARD_SCRIPT = """(({ token }) => {
+  if (window.__ladybirdMuxClipboard) return;
+  window.__ladybirdMuxClipboard = true;
+  const log = console.log.bind(console);
+  const writeText = Clipboard.prototype.writeText;
+  Clipboard.prototype.writeText = async function (text) {
+    await writeText.call(this, text);
+    log(token, "copy", String(text));
+  };
+})"""
 
 
 def fail(message):
@@ -119,10 +141,10 @@ def load_config():
         with open(CONFIG_PATH, "rb") as f:
             config = tomllib.load(f)
     except FileNotFoundError:
-        return [], False, True, True
+        return [], False, True, True, True
     except tomllib.TOMLDecodeError as e:
         fail(f"{CONFIG_PATH}: {e}")
-    unknown = set(config) - {"args", "vim", "history", "focus"}
+    unknown = set(config) - {"args", "vim", "history", "focus", "clipboard"}
     if unknown:
         fail(f"{CONFIG_PATH}: unknown option {', '.join(sorted(unknown))}")
     args = config.get("args", [])
@@ -137,7 +159,10 @@ def load_config():
     focus = config.get("focus", True)
     if not isinstance(focus, bool):
         fail(f"{CONFIG_PATH}: focus must be true or false")
-    return args, vim, history, focus
+    clipboard = config.get("clipboard", True)
+    if not isinstance(clipboard, bool):
+        fail(f"{CONFIG_PATH}: clipboard must be true or false")
+    return args, vim, history, focus, clipboard
 
 
 def find_ladybird():
@@ -396,19 +421,36 @@ def open_tab(url, focus):
         log_error(f"rex do ladybird_tab: {result.stderr.strip() or result.stdout.strip()}")
 
 
-def new_tab_urls(packet, token):
-    """URLs that vimium.js's F logged as [token, url] in a resources packet.
+def open_in_new_tab(url):
+    if url.startswith(URL_SCHEMES):
+        threading.Thread(target=open_tab, args=(url, False), daemon=True).start()
 
-    Pages can log too, so the token must match and the URL must be openable.
+
+def copy_to_clipboard(text):
+    """Set the system clipboard to text with OSC 52, through Ladybird's terminal.
+
+    One write, so the sequence lands between two of Ladybird's own writes.
+    """
+    encoded = base64.b64encode(text.encode()).decode()
+    try:
+        os.write(sys.stdout.fileno(), f"\033]52;c;{encoded}\a".encode())
+    except OSError as e:
+        log_error(f"clipboard: {e}")
+
+
+def page_messages(packet, token):
+    """(kind, value) of each [token, kind, value] that an injected script logged.
+
+    Pages can log too, so the token must match.
     """
     for kind, resources in packet.get("array", []):
         if kind != "console-message":
             continue
         for resource in resources:
             arguments = resource.get("arguments")
-            if (isinstance(arguments, list) and len(arguments) == 2 and arguments[0] == token
-                    and isinstance(arguments[1], str) and arguments[1].startswith(URL_SCHEMES)):
-                yield arguments[1]
+            if (isinstance(arguments, list) and len(arguments) == 3 and arguments[0] == token
+                    and all(isinstance(a, str) for a in arguments[1:])):
+                yield arguments[1], arguments[2]
 
 
 def poll_tabs(devtools, next_id):
@@ -426,14 +468,14 @@ def poll_tabs(devtools, next_id):
             time.sleep(TAB_POLL_SECONDS)
 
 
-def watch_pages(port, script, visits, token, move_tabs):
+def watch_pages(port, script, visits, token, handlers, move_tabs):
     devtools = Devtools(port)
     devtools.send({"to": "root", "type": "listTabs"})
     main_tab = devtools.wait_for(lambda p: "tabs" in p)["tabs"][0]
     tab = main_tab["actor"]
     devtools.send({"to": tab, "type": "getWatcher"})
     watcher = devtools.wait_for(lambda p: p.get("from") == tab and "actor" in p)["actor"]
-    if token:
+    if handlers:
         devtools.send({"to": watcher, "type": "watchResources", "resourceTypes": ["console-message"]})
     # Ladybird announces each new document as a new frame target with its own console.
     devtools.send({"to": watcher, "type": "watchTargets", "targetType": "frame"})
@@ -475,14 +517,15 @@ def watch_pages(port, script, visits, token, move_tabs):
                 devtools.send({"to": target["consoleActor"], "type": "evaluateJSAsync", "text": script})
             if visits:
                 visits.record(target["url"])
-        elif kind == "resources-available-array" and token:
-            for url in new_tab_urls(packet, token):
-                threading.Thread(target=open_tab, args=(url, False), daemon=True).start()
+        elif kind == "resources-available-array" and handlers:
+            for message, value in page_messages(packet, token):
+                if message in handlers:
+                    handlers[message](value)
 
 
-def watcher(port, script, visits, token, move_tabs):
+def watcher(port, script, visits, token, handlers, move_tabs):
     try:
-        watch_pages(port, script, visits, token, move_tabs)
+        watch_pages(port, script, visits, token, handlers, move_tabs)
     except EOFError:
         pass  # Ladybird exited
     except Exception:
@@ -495,23 +538,31 @@ def main():
         print_entries()
         return
     rex_tab = sys.argv[1:2] == ["--rex-tab"]
-    args, vim, history, focus = load_config()
+    args, vim, history, focus, clipboard = load_config()
     ladybird = find_ladybird()
     options = with_shared_request_server(with_device_pixel_ratio([*args, *sys.argv[2 if rex_tab else 1:]]))
     if rex_tab and focus:
         focus_rex_tab()
-    if not vim and not history:
+    if not vim and not history and not clipboard:
         os.execv(ladybird, [ladybird, "--headless=terminal", *options])
 
     block = os.environ.get("REX_BLOCK")
-    script = FIREBASE_SCRIPT
-    # F opens tabs through Rex, so only a ladybird-mux inside Rex offers it. The
-    # token keeps pages that log by chance from opening tabs.
-    token = None
+    # F opens tabs through Rex, so only a ladybird-mux inside Rex offers it.
+    handlers = {}
+    if vim and block:
+        handlers["open"] = open_in_new_tab
+    if clipboard:
+        handlers["copy"] = copy_to_clipboard
+    # The token keeps pages that log by chance from sending messages.
+    token = secrets.token_hex(16) if handlers else None
+    scripts = [FIREBASE_SCRIPT]
     if vim:
-        token = block and secrets.token_hex(16)
         with open(VIMIUM_PATH) as f:
-            script += f"{f.read()}({json.dumps({'newTabToken': token})});"
+            new_tab_token = token if "open" in handlers else None
+            scripts.append(f"{f.read()}({json.dumps({'newTabToken': new_tab_token})});")
+    if clipboard:
+        scripts.append(f"{CLIPBOARD_SCRIPT}({json.dumps({'token': token})});")
+    script = "\n".join(scripts)
     visits = None
     if history:
         # A temporary profile keeps no history, but its tab is still listed.
@@ -523,7 +574,7 @@ def main():
     browser = subprocess.Popen([ladybird, "--headless=terminal", f"--devtools={port}", *options])
     # New tabs move to Rex tabs, so only a ladybird-mux inside Rex moves them.
     move_tabs = bool(block)
-    threading.Thread(target=watcher, args=(port, script, visits, token, move_tabs), daemon=True).start()
+    threading.Thread(target=watcher, args=(port, script, visits, token, handlers, move_tabs), daemon=True).start()
     try:
         while True:
             try:
