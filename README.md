@@ -61,6 +61,7 @@ vim = true
 | `args` | `[]` | Options passed to Ladybird before the command line's. Run `ladybird --help` for the full list. |
 | `vim` | `false` | Turn on [Vimium-style keys](#keys). |
 | `history` | `true` | Record the pages you visit, for the [Rex prompt](#rex). |
+| `focus` | `true` | Switch to the new tab that the [Rex prompt](#rex) opens. Set `false` to open it in the background. |
 
 Options often used in terminal mode:
 
@@ -157,9 +158,10 @@ Type to filter the list. The last row, **Open in New Tab**, opens exactly what
 you typed, and is chosen when you press `Enter` without moving to another row.
 Leave the text empty to open Ladybird's start page. Press `Esc` to cancel.
 
-A new tab opens in the current session, takes focus, and closes when Ladybird
-quits. It runs the `ladybird-mux` script installed next to the module, so it
-uses the same config file. With `history = false`, the list is empty.
+A new tab opens in the current session and closes when Ladybird quits. It
+takes focus unless you set `focus = false`. It runs the `ladybird-mux` script
+installed next to the module, so it uses the same config file. With
+`history = false`, the list is empty.
 
 A tab is listed by the last page that loaded in it. Pages that change their URL
 without loading, such as many single-page apps, keep the URL they loaded with.
@@ -170,8 +172,8 @@ From the CLI, pass the URL to skip the prompt and always open a new tab:
 rex do ladybird_tab url=https://example.com
 ```
 
-Add `focus=false` to open the tab without switching to it. `F` in a Ladybird
-tab does this, in the tab's own session.
+Add `focus=false` to open the tab without switching to it, whatever the
+config file says. `F` in a Ladybird tab does this, in the tab's own session.
 
 To bind a key, add a line after the `require` in `init.lua`:
 

@@ -2,6 +2,7 @@
 """Run Ladybird in terminal mode with options from a config file.
 
 Usage: ladybird-mux [LADYBIRD-OPTIONS...] [URL...]
+       ladybird-mux --rex-tab [LADYBIRD-OPTIONS...] [URL...]
        ladybird-mux --entries
 
 Reads $XDG_CONFIG_HOME/ladybird-mux/config.toml, or
@@ -10,6 +11,7 @@ Reads $XDG_CONFIG_HOME/ladybird-mux/config.toml, or
     args = ["--window-width", "1280"]  # Ladybird options, before the command line's
     vim = true                         # Vimium-style keys
     history = true                     # record visited pages (the default)
+    focus = true                       # Rex tabs from the prompt take focus (the default)
 
 Set LADYBIRD to choose the Ladybird binary.
 
@@ -27,6 +29,10 @@ Ladybird owns the screen.
 
 --entries prints the open Rex tabs and the history as JSON, for the Rex
 module's prompt.
+
+--rex-tab marks a Rex tab that the Rex module opened. With focus on, this
+focuses the tab and shows it in the Rex app that opened it. The tab does this
+itself, because the app can only show a window it already knows about.
 """
 import contextlib
 import json
@@ -73,10 +79,10 @@ def load_config():
         with open(CONFIG_PATH, "rb") as f:
             config = tomllib.load(f)
     except FileNotFoundError:
-        return [], False, True
+        return [], False, True, True
     except tomllib.TOMLDecodeError as e:
         fail(f"{CONFIG_PATH}: {e}")
-    unknown = set(config) - {"args", "vim", "history"}
+    unknown = set(config) - {"args", "vim", "history", "focus"}
     if unknown:
         fail(f"{CONFIG_PATH}: unknown option {', '.join(sorted(unknown))}")
     args = config.get("args", [])
@@ -88,7 +94,10 @@ def load_config():
     history = config.get("history", True)
     if not isinstance(history, bool):
         fail(f"{CONFIG_PATH}: history must be true or false")
-    return args, vim, history
+    focus = config.get("focus", True)
+    if not isinstance(focus, bool):
+        fail(f"{CONFIG_PATH}: focus must be true or false")
+    return args, vim, history, focus
 
 
 def find_ladybird():
@@ -129,10 +138,38 @@ def with_device_pixel_ratio(options):
     return ["--device-pixel-ratio", f"{scale:g}", *options]
 
 
+# Runs in this tab's block. The block's owner is the Rex app that opened it;
+# a block opened from the CLI has none, so no app is asked to show it.
+FOCUS_SCRIPT = """
+local block = rex.session.describe_block{ block_id = rex.block_id }.block
+local _, err = rex.call("session.focus_block", { session_id = rex.session_id, block_id = rex.block_id })
+if err ~= nil then error(err, 0) end
+if block.owner == nil then return end
+_, err = rex.call("client.perform", { client_id = block.owner, action = "session.select", origin = "key",
+  args = { session_id = rex.session_id, window_id = block.window_id } })
+if err ~= nil then error(err, 0) end
+"""
+
+
 def find_rex():
     """The rex CLI: the one Rex puts in REX_BIN_DIR for its terminals, or rex on PATH."""
     rex_bin_dir = os.environ.get("REX_BIN_DIR")
     return os.path.join(rex_bin_dir, "rex") if rex_bin_dir else shutil.which("rex")
+
+
+def focus_rex_tab():
+    """Focus this Rex tab and show it in the app that opened it. Failures go to the log."""
+    rex = find_rex()
+    if rex is None or not os.environ.get("REX_BLOCK"):
+        return
+    try:
+        result = subprocess.run(
+            [rex, "do", "-"], input=FOCUS_SCRIPT, capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        return log_error(f"focusing the Rex tab: {e}")
+    if result.returncode != 0:
+        log_error(f"focusing the Rex tab: {result.stderr.strip() or result.stdout.strip()}")
 
 
 def free_port():
@@ -240,7 +277,7 @@ def read_tabs():
 
 
 def print_entries():
-    _, _, history = load_config()
+    _, _, history, _ = load_config()
     print(json.dumps({"tabs": read_tabs(), "history": read_history()}) if history else '{"tabs": [], "history": []}')
 
 
@@ -354,9 +391,12 @@ def main():
     if sys.argv[1:] == ["--entries"]:
         print_entries()
         return
-    args, vim, history = load_config()
+    rex_tab = sys.argv[1:2] == ["--rex-tab"]
+    args, vim, history, focus = load_config()
     ladybird = find_ladybird()
-    options = with_device_pixel_ratio([*args, *sys.argv[1:]])
+    options = with_device_pixel_ratio([*args, *sys.argv[2 if rex_tab else 1:]])
+    if rex_tab and focus:
+        focus_rex_tab()
     if not vim and not history:
         os.execv(ladybird, [ladybird, "--headless=terminal", *options])
 
