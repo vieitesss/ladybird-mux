@@ -26,7 +26,7 @@
   const CLICKABLE = [
     "a[href]", "button", "input:not([type=hidden])", "select", "textarea", "summary",
     "[onclick]", "[role=button]", "[role=link]", "[role=checkbox]", "[role=tab]",
-    "[contenteditable=true]", "[tabindex]:not([tabindex='-1'])",
+    "[contenteditable=true]", "[tabindex]:not([tabindex='-1'])", "iframe",
   ].join(",");
 
   // Kept from injection time, so a page that replaces console.log later can't swallow F.
@@ -57,8 +57,11 @@
     N: () => find(true),
   };
   if (newTabToken) {
-    commands.F = () => showHints("a[href]", (el) => log(newTabToken, el.href),
-      (el) => NEW_TAB_PROTOCOLS.includes(el.protocol));
+    // This script can't reach into a cross-origin iframe, such as Google's sign-in
+    // button, so the iframe gets the hint, and choosing it focuses it for Tab and Enter.
+    commands.F = () => showHints("a[href], iframe",
+      (el) => el.tagName === "IFRAME" ? el.focus() : log(newTabToken, el.href),
+      (el) => el.tagName === "IFRAME" || NEW_TAB_PROTOCOLS.includes(el.protocol));
   }
 
   const isEditable = (el) =>

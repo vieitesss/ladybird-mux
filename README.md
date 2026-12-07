@@ -99,8 +99,8 @@ With `vim = true`:
 | `gg` `G` | Go to top / bottom |
 | `H` `L` | History back / forward |
 | `r` | Reload |
-| `f` | Show hints for links, buttons and inputs |
-| `F` | In Rex, show hints for links and open the chosen one in a new [Ladybird tab](#rex) in the background |
+| `f` | Show hints for links, buttons, inputs and iframes |
+| `F` | In Rex, show hints for links and iframes, and open the chosen link in a new [Ladybird tab](#rex) in the background |
 | `gi` | Focus the first text input |
 | `o` | Open a URL, or search DuckDuckGo |
 | `/` | Find in page |
@@ -119,9 +119,13 @@ Limitations:
 - One tab per Ladybird. `f` opens links in the current tab. `F` opens a new Rex
   tab only when `ladybird-mux` runs in Rex and Rex loads the [module](#rex).
   Outside Rex, `F` goes to the page. `F` hints only `http`, `https` and `file`
-  links. Links and buttons that open a new window work in Rex too: see
-  [New windows](#new-windows).
-- Hints do not reach elements inside iframes.
+  links, and iframes. Links and buttons that open a new window work in Rex too:
+  see [New windows](#new-windows).
+- Hints do not reach elements inside iframes, such as Google's **Continue with
+  Google** button. The iframe gets a hint instead. Choose it with `f` or `F` to
+  focus it, then press `Tab` to reach its first control and `Enter` to press
+  it. Keys then go to the iframe, so the keys above stop working until the page
+  loads again. `ctrl-r` reloads it.
 - If injection fails, pages load without the keys. Errors go to
   `ladybird-mux.log` in the system temporary directory. Recording errors go
   there too.
