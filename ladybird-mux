@@ -358,7 +358,7 @@ def read_tabs():
 
 
 def print_entries():
-    _, _, history, _ = load_config()
+    _, _, history, _, _ = load_config()
     print(json.dumps({"tabs": read_tabs(), "history": read_history()}) if history else '{"tabs": [], "history": []}')
 
 
