@@ -26,7 +26,9 @@ this Rex tab's record. Inside Rex, vim's F logs the chosen link to the page's
 console, and this opens it in a new background tab with the Rex module's
 ladybird_tab action. Terminal mode shows only Ladybird's first tab, so inside
 Rex this also moves each tab a page opens, with target=_blank or window.open,
-to a new Rex tab with the same action, and closes it in Ladybird. Errors go to
+to a new Rex tab with the same action, and closes it in Ladybird. Firebase's
+popup sign-in can't work that way, so every page also gets FIREBASE_SCRIPT,
+which turns it into Firebase's redirect sign-in in the same tab. Errors go to
 a log file, never to the terminal, because Ladybird owns the screen.
 
 --entries prints the open Rex tabs and the history as JSON, for the Rex
@@ -72,6 +74,37 @@ URL_SCHEMES = ("http:", "https:", "file:")
 TABS_DIR = os.path.join(STATE_DIR, "tabs")
 # Ladybird announces no new tabs, so ladybird-mux looks for one this often.
 TAB_POLL_SECONDS = 0.5
+# Firebase's popup sign-in (signInWithPopup) waits for its popup to report back
+# to this page. Terminal mode can't show the popup, and a popup moved to a Rex
+# tab runs in another Ladybird, so this sends the page itself to Firebase's
+# redirect sign-in instead. The Firebase SDK on the page finishes the sign-in
+# when the page loads again: the pending redirect key is the one
+# signInWithRedirect sets.
+FIREBASE_SCRIPT = """(() => {
+  if (window.__ladybirdMuxFirebase) return;
+  window.__ladybirdMuxFirebase = true;
+  const open = window.open;
+  window.open = function (url) {
+    let handler;
+    try {
+      handler = new URL(url, location.href);
+    } catch {
+      return open.apply(window, arguments);
+    }
+    const authType = handler.searchParams.get("authType") || "";
+    if (handler.pathname !== "/__/auth/handler" || !authType.endsWith("ViaPopup")) {
+      return open.apply(window, arguments);
+    }
+    handler.searchParams.set("authType", authType.replace(/ViaPopup$/, "ViaRedirect"));
+    const params = handler.searchParams;
+    sessionStorage.setItem(`firebase:pendingRedirect:${params.get("apiKey")}:${params.get("appName")}`,
+      JSON.stringify("true"));
+    location.href = handler.href;
+    // An open popup as far as Firebase can tell, until the page goes.
+    return { closed: false, close() {}, focus() {} };
+  };
+})();
+"""
 # Ladybird numbers every view it creates, tab or not, from one counter, so a
 # view that closes between polls leaves a gap. Each poll looks this many IDs ahead.
 TAB_POLL_IDS = 8
@@ -458,14 +491,14 @@ def main():
         os.execv(ladybird, [ladybird, "--headless=terminal", *options])
 
     block = os.environ.get("REX_BLOCK")
-    script = None
+    script = FIREBASE_SCRIPT
     # F opens tabs through Rex, so only a ladybird-mux inside Rex offers it. The
     # token keeps pages that log by chance from opening tabs.
     token = None
     if vim:
         token = block and secrets.token_hex(16)
         with open(VIMIUM_PATH) as f:
-            script = f"{f.read()}({json.dumps({'newTabToken': token})});"
+            script += f"{f.read()}({json.dumps({'newTabToken': token})});"
     visits = None
     if history:
         # A temporary profile keeps no history, but its tab is still listed.

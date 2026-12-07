@@ -190,6 +190,12 @@ finish. If the site signs you in with a cookie, reloading the first page after
 you sign in may work, because Ladybirds that use the same profile share its
 cookie store.
 
+Sites that sign in with Firebase's popup, such as monkeytype.com, are an
+exception. With `vim = true` or `history = true`, in Rex or not,
+`ladybird-mux` sends the page itself to the sign-in page instead of opening a
+popup. When the sign-in finishes, the site loads again and Firebase signs you
+in. Sign-in buttons that Google draws inside an iframe still open a popup.
+
 `ladybird-mux` asks Ladybird for its tabs every half second, so a new tab can
 take that long to appear. It moves only `http`, `https` and `file` pages.
 Ladybird's popup blocker still applies.
