@@ -24,8 +24,10 @@ Firefox DevTools server on a free localhost port and watches every page that
 loads: it injects vimium.js, and records the page's URL in the history and in
 this Rex tab's record. Inside Rex, vim's F logs the chosen link to the page's
 console, and this opens it in a new background tab with the Rex module's
-ladybird_tab action. Errors go to a log file, never to the terminal, because
-Ladybird owns the screen.
+ladybird_tab action. Terminal mode shows only Ladybird's first tab, so inside
+Rex this also moves each tab a page opens, with target=_blank or window.open,
+to a new Rex tab with the same action, and closes it in Ladybird. Errors go to
+a log file, never to the terminal, because Ladybird owns the screen.
 
 --entries prints the open Rex tabs and the history as JSON, for the Rex
 module's prompt.
@@ -68,6 +70,11 @@ HISTORY_LIMIT = 1000
 URL_SCHEMES = ("http:", "https:", "file:")
 # One JSON file per Rex tab running ladybird-mux, named by its block ID.
 TABS_DIR = os.path.join(STATE_DIR, "tabs")
+# Ladybird announces no new tabs, so ladybird-mux looks for one this often.
+TAB_POLL_SECONDS = 0.5
+# Ladybird numbers every view it creates, tab or not, from one counter, so a
+# view that closes between polls leaves a gap. Each poll looks this many IDs ahead.
+TAB_POLL_IDS = 8
 
 
 def fail(message):
@@ -191,11 +198,14 @@ class Devtools:
         else:
             raise RuntimeError(f"no DevTools server on port {port}")
         self.buf = b""
+        # The tab poller sends from its own thread.
+        self.send_lock = threading.Lock()
         self.recv()  # greeting from root
 
     def send(self, packet):
         data = json.dumps(packet).encode()
-        self.sock.sendall(str(len(data)).encode() + b":" + data)
+        with self.send_lock:
+            self.sock.sendall(str(len(data)).encode() + b":" + data)
 
     def recv(self):
         while b":" not in self.buf:
@@ -318,24 +328,26 @@ def log_error(message):
         print(message, file=log)
 
 
-def open_tab(url):
-    """Open url in a new background Rex tab with the Rex module's action.
+def open_tab(url, focus):
+    """Open url in a new Rex tab with the Rex module's action.
 
-    Runs in its own thread: rex waits for the action to finish.
+    With focus false the tab opens in the background; otherwise the config's
+    focus option decides. Runs in its own thread: rex waits for the action to
+    finish.
     """
     rex = find_rex()
     if rex is None:
-        return log_error(f"F: rex not found; cannot open {url}")
-    arguments = json.dumps({"url": url, "focus": False})
+        return log_error(f"rex not found; cannot open {url}")
+    arguments = json.dumps({"url": url, "focus": focus})
     try:
         result = subprocess.run(
             [rex, "do", "ladybird_tab", "--args", arguments],
             capture_output=True, text=True, timeout=30,
         )
     except (OSError, subprocess.SubprocessError) as e:
-        return log_error(f"F: rex do ladybird_tab: {e}")
+        return log_error(f"rex do ladybird_tab: {e}")
     if result.returncode != 0:
-        log_error(f"F: rex do ladybird_tab: {result.stderr.strip() or result.stdout.strip()}")
+        log_error(f"rex do ladybird_tab: {result.stderr.strip() or result.stdout.strip()}")
 
 
 def new_tab_urls(packet, token):
@@ -353,20 +365,65 @@ def new_tab_urls(packet, token):
                 yield arguments[1]
 
 
-def watch_pages(port, script, visits, token):
+def poll_tabs(devtools, next_id):
+    """Look for new tabs every TAB_POLL_SECONDS, until Ladybird exits.
+
+    Asks for each tab by browserId, from next_id[0], the lowest one not seen
+    yet. listTabs would register a new actor for every tab on every call;
+    getTab registers a tab's actor once, and nothing for an ID with no tab.
+    """
+    with contextlib.suppress(OSError):
+        while True:
+            start = next_id[0]
+            for browser_id in range(start, start + TAB_POLL_IDS):
+                devtools.send({"to": "root", "type": "getTab", "browserId": browser_id})
+            time.sleep(TAB_POLL_SECONDS)
+
+
+def watch_pages(port, script, visits, token, move_tabs):
     devtools = Devtools(port)
     devtools.send({"to": "root", "type": "listTabs"})
-    tab = devtools.wait_for(lambda p: "tabs" in p)["tabs"][0]["actor"]
+    main_tab = devtools.wait_for(lambda p: "tabs" in p)["tabs"][0]
+    tab = main_tab["actor"]
     devtools.send({"to": tab, "type": "getWatcher"})
     watcher = devtools.wait_for(lambda p: p.get("from") == tab and "actor" in p)["actor"]
     if token:
         devtools.send({"to": watcher, "type": "watchResources", "resourceTypes": ["console-message"]})
     # Ladybird announces each new document as a new frame target with its own console.
     devtools.send({"to": watcher, "type": "watchTargets", "targetType": "frame"})
+    # Tabs seen, by browserId. Moving a tab a page opened takes its watcher, then
+    # its first page: getTab keeps the URL the tab had when first asked for. On
+    # the way are the tabs waiting for a watcher and the watchers waiting for a page.
+    seen = {main_tab["browserId"]}
+    next_id = [main_tab["browserId"] + 1]
+    opened_tabs = set()
+    opened_watchers = set()
+    if move_tabs:
+        threading.Thread(target=poll_tabs, args=(devtools, next_id), daemon=True).start()
     while True:
         packet = devtools.recv()
         kind = packet.get("type")
-        if kind == "target-available-form":
+        if "tab" in packet:
+            opened = packet["tab"]
+            if opened["browserId"] in seen:
+                continue
+            seen.add(opened["browserId"])
+            next_id[0] = max(next_id[0], opened["browserId"] + 1)
+            opened_tabs.add(opened["actor"])
+            devtools.send({"to": opened["actor"], "type": "getWatcher"})
+        elif packet.get("from") in opened_tabs and "actor" in packet:
+            opened_tabs.discard(packet["from"])
+            opened_watchers.add(packet["actor"])
+            devtools.send({"to": packet["actor"], "type": "watchTargets", "targetType": "frame"})
+        elif kind == "target-available-form" and packet.get("from") in opened_watchers:
+            target = packet["target"]
+            # A window.open popup shows about:blank until its first page loads.
+            if not target["url"].startswith(URL_SCHEMES):
+                continue
+            opened_watchers.discard(packet["from"])
+            threading.Thread(target=open_tab, args=(target["url"], True), daemon=True).start()
+            devtools.send({"to": target["consoleActor"], "type": "evaluateJSAsync", "text": "window.close()"})
+        elif kind == "target-available-form":
             target = packet["target"]
             if script:
                 devtools.send({"to": target["consoleActor"], "type": "evaluateJSAsync", "text": script})
@@ -374,12 +431,12 @@ def watch_pages(port, script, visits, token):
                 visits.record(target["url"])
         elif kind == "resources-available-array" and token:
             for url in new_tab_urls(packet, token):
-                threading.Thread(target=open_tab, args=(url,), daemon=True).start()
+                threading.Thread(target=open_tab, args=(url, False), daemon=True).start()
 
 
-def watcher(port, script, visits, token):
+def watcher(port, script, visits, token, move_tabs):
     try:
-        watch_pages(port, script, visits, token)
+        watch_pages(port, script, visits, token, move_tabs)
     except EOFError:
         pass  # Ladybird exited
     except Exception:
@@ -418,7 +475,9 @@ def main():
             compact_history()
     port = free_port()
     browser = subprocess.Popen([ladybird, "--headless=terminal", f"--devtools={port}", *options])
-    threading.Thread(target=watcher, args=(port, script, visits, token), daemon=True).start()
+    # New tabs move to Rex tabs, so only a ladybird-mux inside Rex moves them.
+    move_tabs = bool(block)
+    threading.Thread(target=watcher, args=(port, script, visits, token, move_tabs), daemon=True).start()
     try:
         while True:
             try:

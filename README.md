@@ -119,7 +119,8 @@ Limitations:
 - One tab per Ladybird. `f` opens links in the current tab. `F` opens a new Rex
   tab only when `ladybird-mux` runs in Rex and Rex loads the [module](#rex).
   Outside Rex, `F` goes to the page. `F` hints only `http`, `https` and `file`
-  links.
+  links. Links and buttons that open a new window work in Rex too: see
+  [New windows](#new-windows).
 - Hints do not reach elements inside iframes.
 - If injection fails, pages load without the keys. Errors go to
   `ladybird-mux.log` in the system temporary directory. Recording errors go
@@ -175,6 +176,24 @@ rex do ladybird_tab url=https://example.com
 Add `focus=false` to open the tab without switching to it, whatever the
 config file says. `F` in a Ladybird tab does this, in the tab's own session.
 
+### New windows
+
+Terminal mode shows only Ladybird's first tab. A link with `target="_blank"`,
+or a button that calls `window.open`, opens a tab you can't see. In Rex, with
+`vim = true` or `history = true`, `ladybird-mux` moves each of these to a new
+Ladybird tab. The new tab takes focus unless you set `focus = false`, and
+`ladybird-mux` closes the hidden tab.
+
+The new tab runs a separate Ladybird, so the page that opened it loses contact
+with it. Sign-in popups, such as **Continue with Google**, often need that contact to
+finish. If the site signs you in with a cookie, reloading the first page after
+you sign in may work, because Ladybirds that use the same profile share its
+cookie store.
+
+`ladybird-mux` asks Ladybird for its tabs every half second, so a new tab can
+take that long to appear. It moves only `http`, `https` and `file` pages.
+Ladybird's popup blocker still applies.
+
 To bind a key, add a line after the `require` in `init.lua`:
 
 ```lua
@@ -192,6 +211,10 @@ Ladybird accepts, which limits this but does not remove it. Set both options to
 In Rex with `vim = true`, `F` sends the chosen link through the page's console.
 A page that wraps `console.log` can see the message and then open tabs with
 `http`, `https` or `file` URLs of its choice.
+
+In Rex, a page that opens a window gets a new Rex tab, as described in
+[New windows](#new-windows). Ladybird's popup blocker allows this only after
+you press a key or click.
 
 ## License
 
