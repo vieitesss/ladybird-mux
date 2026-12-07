@@ -39,6 +39,11 @@ that way, so every page also gets FIREBASE_SCRIPT, which turns it into
 Firebase's redirect sign-in in the same tab. Errors go to a log file, never to
 the terminal, because Ladybird owns the screen.
 
+Inside Rex, the tab's card names the page: each Visit sets the terminal title
+(OSC 2) to the Page title, the Current URL when the page has none, and reports
+the Current URL as an idle program status (OSC 7501), which the card shows
+under the title. Leaving Ladybird resets both.
+
 --entries prints the open Rex tabs and the history as JSON, for the Rex
 module's prompt.
 
@@ -362,6 +367,48 @@ def print_entries():
     print(json.dumps({"tabs": read_tabs(), "history": read_history()}) if history else '{"tabs": [], "history": []}')
 
 
+def sanitize(text, limit):
+    """Page text with the control characters an escape sequence can't carry.
+
+    The Page title and the Current URL come from web pages, so they can hold
+    anything, including the ESC and BEL that would end or split our sequences.
+    """
+    return "".join(c for c in text if c >= " " and not "\x7f" <= c <= "\x9f")[:limit]
+
+
+class TabCard:
+    """Shows the Current URL in Rex's tab card, next to the Ladybird tab.
+
+    Rex draws the card's header from the terminal title (OSC 2) and its second
+    line from the msg of the program's status (OSC 7501), so each Visit sets
+    both: the Page title as the title, and the Current URL as the msg. The
+    protocol carries the msg as base64, which keeps a URL's `:`, `=` and `;`
+    from reading as syntax.
+    """
+
+    TITLE_LIMIT = 200
+    MESSAGE_LIMIT = 1500
+
+    def show(self, title, url):
+        title = sanitize(title, self.TITLE_LIMIT) or sanitize(url, self.TITLE_LIMIT)
+        msg = base64.b64encode(sanitize(url, self.MESSAGE_LIMIT).encode()).decode()
+        self._write(
+            f"\x1b]2;{title}\x1b\\"
+            f"\x1b]7501;state=idle:app=ladybird:msg={msg}\x1b\\"
+        )
+
+    def close(self):
+        self._write("\x1b]2;\x1b\\\x1b]7501;state=clear\x1b\\")
+
+    def _write(self, sequence):
+        # Ladybird draws on the same terminal, so the whole sequence goes in one
+        # write; a write split in two could land among Ladybird's escape codes.
+        try:
+            os.write(sys.stdout.fileno(), sequence.encode())
+        except OSError as e:
+            log_error(f"tab card: {e}")
+
+
 class Visits:
     """Records each page a tab loads: in the history, and as this tab's current URL."""
 
@@ -468,7 +515,7 @@ def poll_tabs(devtools, next_id):
             time.sleep(TAB_POLL_SECONDS)
 
 
-def watch_pages(port, script, visits, token, handlers, move_tabs):
+def watch_pages(port, script, visits, card, token, handlers, move_tabs):
     devtools = Devtools(port)
     devtools.send({"to": "root", "type": "listTabs"})
     main_tab = devtools.wait_for(lambda p: "tabs" in p)["tabs"][0]
@@ -513,6 +560,8 @@ def watch_pages(port, script, visits, token, handlers, move_tabs):
             devtools.send({"to": target["consoleActor"], "type": "evaluateJSAsync", "text": "window.close()"})
         elif kind == "target-available-form":
             target = packet["target"]
+            if card:
+                card.show(target["title"], target["url"])
             if script:
                 devtools.send({"to": target["consoleActor"], "type": "evaluateJSAsync", "text": script})
             if visits:
@@ -523,9 +572,9 @@ def watch_pages(port, script, visits, token, handlers, move_tabs):
                     handlers[message](value)
 
 
-def watcher(port, script, visits, token, handlers, move_tabs):
+def watcher(port, script, visits, card, token, handlers, move_tabs):
     try:
-        watch_pages(port, script, visits, token, handlers, move_tabs)
+        watch_pages(port, script, visits, card, token, handlers, move_tabs)
     except EOFError:
         pass  # Ladybird exited
     except Exception:
@@ -547,6 +596,8 @@ def main():
         os.execv(ladybird, [ladybird, "--headless=terminal", *options])
 
     block = os.environ.get("REX_BLOCK")
+    # Only a Ladybird tab inside Rex has a card to fill.
+    card = TabCard() if block else None
     # F opens tabs through Rex, so only a ladybird-mux inside Rex offers it.
     handlers = {}
     if vim and block:
@@ -574,7 +625,7 @@ def main():
     browser = subprocess.Popen([ladybird, "--headless=terminal", f"--devtools={port}", *options])
     # New tabs move to Rex tabs, so only a ladybird-mux inside Rex moves them.
     move_tabs = bool(block)
-    threading.Thread(target=watcher, args=(port, script, visits, token, handlers, move_tabs), daemon=True).start()
+    threading.Thread(target=watcher, args=(port, script, visits, card, token, handlers, move_tabs), daemon=True).start()
     try:
         while True:
             try:
@@ -582,6 +633,8 @@ def main():
             except KeyboardInterrupt:
                 pass  # Ladybird handles the key itself
     finally:
+        if card:
+            card.close()
         if visits:
             visits.close()
 
