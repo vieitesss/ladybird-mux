@@ -91,15 +91,19 @@ its own. Delete the file to clear it. Set `history = false` to stop recording.
 
 ## Clipboard
 
-Pages copy text with `navigator.clipboard.writeText`, for example from a Copy
-button. In terminal mode, Ladybird keeps that text to itself. With
-`clipboard = true`, the default, `ladybird-mux` also sends the text to the
-terminal with OSC 52, and the terminal puts it on the system clipboard. Rex,
-kitty and Ghostty support OSC 52. Some terminals ask first, or need it turned
-on.
+You copy the text you select with ⌘C, or cut it with ⌘X. Pages copy text with
+`navigator.clipboard.writeText`, for example from a Copy button, or with
+`document.execCommand("copy")`. In terminal mode, Ladybird keeps all of that
+text to itself. With `clipboard = true`, the default, `ladybird-mux` also sends
+the text to the terminal with OSC 52, and the terminal puts it on the system
+clipboard. Rex, kitty and Ghostty support OSC 52. Some terminals ask first, or
+need it turned on.
 
-`navigator.clipboard.write` and `document.execCommand("copy")` still copy
-inside Ladybird only.
+In Rex, ⌘C and ⌘X go to Rex, not to the page. Bind
+[modifiers that stand in for ⌘](#-keys), then copy with them, such as ⌃⌥C.
+
+`navigator.clipboard.write` still copies inside Ladybird only. Text in a
+password field never leaves Ladybird.
 
 ## Keys
 

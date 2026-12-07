@@ -28,9 +28,10 @@ send messages by logging [token, kind, value] to the page's console:
 
     open  Inside Rex, vim's F chose a link. This opens it in a new background
           tab with the Rex module's ladybird_tab action.
-    copy  The page called navigator.clipboard.writeText. Ladybird's terminal
-          mode keeps that copy to itself, so this sends the text to the
-          terminal with OSC 52, which sets the system clipboard.
+    copy  The page called navigator.clipboard.writeText, or fired a copy or
+          cut event, as ⌘C does. Ladybird's terminal mode keeps that copy to
+          itself, so this sends the text to the terminal with OSC 52, which
+          sets the system clipboard.
 
 Terminal mode shows only Ladybird's first tab, so inside Rex this also moves
 each tab a page opens, with target=_blank or window.open, to a new Rex tab with
@@ -124,7 +125,10 @@ FIREBASE_SCRIPT = """(() => {
 TAB_POLL_IDS = 8
 # Evaluates to a function that ladybird-mux calls with the message token. It
 # keeps writeText's own behaviour and promise, and sends a copy only once the
-# write succeeds.
+# write succeeds. ⌘C, ⌘X and document.execCommand("copy") fire a copy or cut
+# event instead: Ladybird then copies the text the page put in clipboardData,
+# or else the selection. The listener on window runs after the page's own, so
+# it sees what they did. Like other browsers, it never copies a password field.
 CLIPBOARD_SCRIPT = """(({ token }) => {
   if (window.__ladybirdMuxClipboard) return;
   window.__ladybirdMuxClipboard = true;
@@ -134,6 +138,20 @@ CLIPBOARD_SCRIPT = """(({ token }) => {
     await writeText.call(this, text);
     log(token, "copy", String(text));
   };
+  const selectedText = () => {
+    const field = document.activeElement;
+    if (field instanceof HTMLTextAreaElement
+        || (field instanceof HTMLInputElement && field.selectionStart !== null)) {
+      return field.type === "password" ? "" : field.value.slice(field.selectionStart, field.selectionEnd);
+    }
+    return String(getSelection());
+  };
+  for (const type of ["copy", "cut"]) {
+    addEventListener(type, (event) => {
+      const text = event.defaultPrevented ? event.clipboardData?.getData("text/plain") : selectedText();
+      if (text) log(token, "copy", text);
+    });
+  }
 })"""
 
 
