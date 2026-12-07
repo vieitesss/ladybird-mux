@@ -371,9 +371,13 @@ def sanitize(text, limit):
     """Page text with the control characters an escape sequence can't carry.
 
     The Page title and the Current URL come from web pages, so they can hold
-    anything, including the ESC and BEL that would end or split our sequences.
+    anything, including the ESC and BEL that would end or split our sequences,
+    and lone surrogates, which no UTF-8 sequence can carry.
     """
-    return "".join(c for c in text if c >= " " and not "\x7f" <= c <= "\x9f")[:limit]
+    return "".join(
+        c for c in text
+        if c >= " " and not "\x7f" <= c <= "\x9f" and not "\ud800" <= c <= "\udfff"
+    )[:limit]
 
 
 class TabCard:
@@ -389,7 +393,17 @@ class TabCard:
     TITLE_LIMIT = 200
     MESSAGE_LIMIT = 1500
 
+    def __init__(self):
+        # The watcher thread may still show a page while main closes.
+        self.lock = threading.Lock()
+        self.closed = False
+
     def show(self, title, url):
+        with self.lock:
+            if not self.closed:
+                self._show(title, url)
+
+    def _show(self, title, url):
         title = sanitize(title, self.TITLE_LIMIT) or sanitize(url, self.TITLE_LIMIT)
         msg = base64.b64encode(sanitize(url, self.MESSAGE_LIMIT).encode()).decode()
         self._write(
@@ -398,7 +412,9 @@ class TabCard:
         )
 
     def close(self):
-        self._write("\x1b]2;\x1b\\\x1b]7501;state=clear\x1b\\")
+        with self.lock:
+            self.closed = True
+            self._write("\x1b]2;\x1b\\\x1b]7501;state=clear\x1b\\")
 
     def _write(self, sequence):
         # Ladybird draws on the same terminal, so the whole sequence goes in one
