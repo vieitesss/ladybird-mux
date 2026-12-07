@@ -132,9 +132,10 @@ rex.action{
 		if url ~= "" then table.insert(command, url) end
 
 		-- The command runs through the login shell, so programs the script
-		-- needs are found on the user's PATH.
+		-- needs are found on the user's PATH. The window gets no label: a
+		-- label would pin the tab's name, and the tab should name the page
+		-- through the terminal title ladybird-mux sets on each Visit.
 		local _, err = rex.session.new_window{
-			window_label = "Ladybird",
 			focus        = false,
 			layout       = rex.layout.block{
 				flavor  = "com.superlogical.terminal.shell",
