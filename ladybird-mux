@@ -13,6 +13,10 @@ Reads $XDG_CONFIG_HOME/ladybird-mux/config.toml, or
 
 Set LADYBIRD to choose the Ladybird binary.
 
+Without --device-pixel-ratio in the config or on the command line, on macOS
+this passes the backing scale factor of the screen with the focused window, so
+pages keep their size on Retina and non-Retina displays alike.
+
 Ladybird has no extensions, so with vim or history on this starts it with its
 Firefox DevTools server on a free localhost port and watches every page that
 loads: it injects vimium.js, and records the page's URL in the history and in
@@ -92,6 +96,32 @@ def find_ladybird():
     if not found:
         fail("Ladybird not found; install it or set LADYBIRD to its binary")
     return found
+
+
+def screen_scale():
+    """Backing scale factor of the macOS screen with the focused window, or None."""
+    if sys.platform != "darwin":
+        return None
+    script = 'ObjC.import("AppKit"); $.NSScreen.mainScreen.backingScaleFactor'
+    try:
+        result = subprocess.run(
+            ["osascript", "-l", "JavaScript", "-e", script],
+            capture_output=True, text=True, timeout=5,
+        )
+        scale = float(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return scale if scale > 0 else None
+
+
+def with_device_pixel_ratio(options):
+    """Options with the screen's scale as --device-pixel-ratio, unless they set one."""
+    if any(o == "--device-pixel-ratio" or o.startswith("--device-pixel-ratio=") for o in options):
+        return options
+    scale = screen_scale()
+    if scale is None:
+        return options
+    return ["--device-pixel-ratio", f"{scale:g}", *options]
 
 
 def free_port():
@@ -269,7 +299,7 @@ def main():
         return
     args, vim, history = load_config()
     ladybird = find_ladybird()
-    options = [*args, *sys.argv[1:]]
+    options = with_device_pixel_ratio([*args, *sys.argv[1:]])
     if not vim and not history:
         os.execv(ladybird, [ladybird, "--headless=terminal", *options])
 

@@ -52,7 +52,7 @@ Create `~/.config/ladybird-mux/config.toml`, or
 `$XDG_CONFIG_HOME/ladybird-mux/config.toml` if you set `XDG_CONFIG_HOME`:
 
 ```toml
-args = ["--window-width", "1280", "--window-height", "800", "--device-pixel-ratio", "2"]
+args = ["--window-width", "1280", "--window-height", "800"]
 vim = true
 ```
 
@@ -68,7 +68,7 @@ Options often used in terminal mode:
 |---|---|
 | `--window-width PIXELS` | Viewport width. Default `800`. |
 | `--window-height PIXELS` | Viewport height. Default `600`. |
-| `--device-pixel-ratio RATIO` | Device pixel ratio. Default `1`. Use `2` on a Retina display. |
+| `--device-pixel-ratio RATIO` | Device pixel ratio. On macOS, `ladybird-mux` uses the scale of the screen with the focused window, so a Retina display gets `2` and most external monitors get `1`. Elsewhere the default is `1`. Set it to override. |
 | `--profile NAME` | Use or create a named profile. |
 | `--temporary-profile` | Use a profile that is removed when Ladybird quits. |
 
