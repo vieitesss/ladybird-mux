@@ -20,6 +20,10 @@ _Avoid_: Window, browser tab
 The URL of the latest **Visit** in a **Ladybird tab**.
 _Avoid_: Open URL, tab URL
 
+**Page title**:
+The title that the page at a **Ladybird tab**'s **Current URL** gives itself. The tab shows it as its name.
+_Avoid_: Tab title, document title
+
 **History entry**:
 One unique URL in the **History**, shown as one row in the **Open Ladybird Tab…** prompt.
 _Avoid_: Item, match, suggestion
