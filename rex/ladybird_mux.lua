@@ -9,7 +9,9 @@
 -- from every session, and the history. Choosing a tab switches to it. Choosing
 -- a history entry, or the typed text, opens a new tab in the current session.
 -- The tab runs the ladybird-mux script from this repository, so it reads the
--- same config file, and the script supplies the tabs and history.
+-- same config file, and the script supplies the tabs and history. The script
+-- runs the action with focus=false to open a link from vim's F in the
+-- background.
 
 -- The script sits one directory above this file. Rex names a required file's
 -- chunk by its bare path; standard Lua prefixes it with "@".
@@ -107,7 +109,7 @@ rex.action{
 	title       = "Open Ladybird Tab…",
 	description = "Switch to a Ladybird tab, or open a URL in Ladybird's terminal mode in a new tab",
 	keywords    = "browser web url ladybird history",
-	args        = { url = "string?" },
+	args        = { url = "string?", focus = "boolean?" },
 	run         = function(ctx, args)
 		-- Ask unless the caller passed a URL. Cancelling opens nothing.
 		local url = args.url
@@ -125,9 +127,10 @@ rex.action{
 
 		-- The command runs through the login shell, so programs the script
 		-- needs are found on the user's PATH.
+		local focus = args.focus ~= false
 		local window, err = rex.session.new_window{
 			window_label = "Ladybird",
-			focus        = true,
+			focus        = focus,
 			layout       = rex.layout.block{
 				flavor  = "com.superlogical.terminal.shell",
 				options = { command = command },
@@ -137,6 +140,6 @@ rex.action{
 
 		-- focus only marks the window active in the session; ask the app that
 		-- ran the action to show it.
-		show(ctx, ctx.session_id, window.window_id)
+		if focus then show(ctx, ctx.session_id, window.window_id) end
 	end,
 }

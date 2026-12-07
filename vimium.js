@@ -5,22 +5,32 @@
 //   d / u      half page down / up       gg / G     top / bottom
 //   H / L      history back / forward    r          reload
 //   f          link hints                gi         focus first text input
+//   F          link hints, open the link in a new background Ladybird tab (Rex only)
 //   o          open URL or search        /          find, then n / N
 //   Esc        leave a text input, close hints or the prompt
 //
 // Ctrl and Alt combinations stay with Ladybird (ctrl-l url, ctrl-q quit, ...).
-(() => {
+//
+// The file evaluates to a function; ladybird-mux calls it with the options.
+// newTabToken, set only inside Rex, enables F: the chosen link is logged to the
+// console as [newTabToken, url], where ladybird-mux watches for it.
+(({ newTabToken }) => {
   if (window.__ladybirdVimium) return;
   window.__ladybirdVimium = true;
 
   const STEP = 60;
   const HINT_CHARS = "sadfjklewcmpgh";
   const SEARCH_URL = "https://duckduckgo.com/?q=";
+  // ladybird-mux opens only these schemes in a new tab.
+  const NEW_TAB_PROTOCOLS = ["http:", "https:", "file:"];
   const CLICKABLE = [
     "a[href]", "button", "input:not([type=hidden])", "select", "textarea", "summary",
     "[onclick]", "[role=button]", "[role=link]", "[role=checkbox]", "[role=tab]",
     "[contenteditable=true]", "[tabindex]:not([tabindex='-1'])",
   ].join(",");
+
+  // Kept from injection time, so a page that replaces console.log later can't swallow F.
+  const log = console.log.bind(console);
 
   let pending = "";
   let hints = null;
@@ -39,13 +49,17 @@
     H: () => history.back(),
     L: () => history.forward(),
     r: () => location.reload(),
-    f: showHints,
+    f: () => showHints(CLICKABLE, activate),
     gi: () => [...document.querySelectorAll("input:not([type=hidden]), textarea")].find(visibleRect)?.focus(),
     o: () => openPrompt("open: ", openUrl),
     "/": () => openPrompt("/", (text) => { lastFind = text; find(false); }),
     n: () => find(false),
     N: () => find(true),
   };
+  if (newTabToken) {
+    commands.F = () => showHints("a[href]", (el) => log(newTabToken, el.href),
+      (el) => NEW_TAB_PROTOCOLS.includes(el.protocol));
+  }
 
   const isEditable = (el) =>
     el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
@@ -73,11 +87,13 @@
     return labels.slice(0, count);
   }
 
-  function showHints() {
+  // Hints the visible elements matching selector that pass accept, and calls pick
+  // with the one chosen.
+  function showHints(selector, pick, accept = () => true) {
     // One layout read per candidate, all before the first DOM write.
     const targets = [];
-    for (const el of document.querySelectorAll(CLICKABLE)) {
-      const rect = visibleRect(el);
+    for (const el of document.querySelectorAll(selector)) {
+      const rect = accept(el) && visibleRect(el);
       if (rect) targets.push({ el, rect });
     }
     if (!targets.length) return;
@@ -94,7 +110,7 @@
       return { el, label: labels[i], tag };
     });
     document.documentElement.append(layer);
-    hints = { layer, typed: "", items };
+    hints = { layer, typed: "", items, pick };
   }
 
   // Labels are uppercase; the already-typed prefix is bold.
@@ -132,8 +148,9 @@
     }
     if (remaining === 0) return closeHints();
     if (remaining === 1 && match.label === typed) {
+      const { pick } = hints;
       closeHints();
-      activate(match.el);
+      pick(match.el);
     }
   }
 
@@ -204,4 +221,4 @@
       consume();
     }
   }, true);
-})();
+})

@@ -20,7 +20,9 @@ pages keep their size on Retina and non-Retina displays alike.
 Ladybird has no extensions, so with vim or history on this starts it with its
 Firefox DevTools server on a free localhost port and watches every page that
 loads: it injects vimium.js, and records the page's URL in the history and in
-this Rex tab's record. Errors go to a log file, never to the terminal, because
+this Rex tab's record. Inside Rex, vim's F logs the chosen link to the page's
+console, and this opens it in a new background tab with the Rex module's
+ladybird_tab action. Errors go to a log file, never to the terminal, because
 Ladybird owns the screen.
 
 --entries prints the open Rex tabs and the history as JSON, for the Rex
@@ -29,6 +31,7 @@ module's prompt.
 import contextlib
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -51,10 +54,12 @@ STATE_DIR = os.path.join(
     os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
     "ladybird-mux",
 )
-# One visited URL per line, oldest first. Only these schemes are worth reopening.
+# One visited URL per line, oldest first.
 HISTORY_PATH = os.path.join(STATE_DIR, "history")
 HISTORY_LIMIT = 1000
-HISTORY_SCHEMES = ("http:", "https:", "file:")
+# Only these schemes are worth recording or opening in a new tab. None of them
+# starts with "-", so a URL can't pass as a Ladybird option.
+URL_SCHEMES = ("http:", "https:", "file:")
 # One JSON file per Rex tab running ladybird-mux, named by its block ID.
 TABS_DIR = os.path.join(STATE_DIR, "tabs")
 
@@ -122,6 +127,12 @@ def with_device_pixel_ratio(options):
     if scale is None:
         return options
     return ["--device-pixel-ratio", f"{scale:g}", *options]
+
+
+def find_rex():
+    """The rex CLI: the one Rex puts in REX_BIN_DIR for its terminals, or rex on PATH."""
+    rex_bin_dir = os.environ.get("REX_BIN_DIR")
+    return os.path.join(rex_bin_dir, "rex") if rex_bin_dir else shutil.which("rex")
 
 
 def free_port():
@@ -249,7 +260,7 @@ class Visits:
                 self._record(url)
 
     def _record(self, url):
-        if self.history and url.startswith(HISTORY_SCHEMES):
+        if self.history and url.startswith(URL_SCHEMES):
             os.makedirs(STATE_DIR, exist_ok=True)
             with open(HISTORY_PATH, "a") as f:
                 f.write(f"{url}\n")
@@ -265,27 +276,73 @@ class Visits:
                     os.remove(self.tab_path)
 
 
-def watch_pages(port, script, visits):
+def log_error(message):
+    with open(LOG_PATH, "a") as log:
+        print(message, file=log)
+
+
+def open_tab(url):
+    """Open url in a new background Rex tab with the Rex module's action.
+
+    Runs in its own thread: rex waits for the action to finish.
+    """
+    rex = find_rex()
+    if rex is None:
+        return log_error(f"F: rex not found; cannot open {url}")
+    arguments = json.dumps({"url": url, "focus": False})
+    try:
+        result = subprocess.run(
+            [rex, "do", "ladybird_tab", "--args", arguments],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        return log_error(f"F: rex do ladybird_tab: {e}")
+    if result.returncode != 0:
+        log_error(f"F: rex do ladybird_tab: {result.stderr.strip() or result.stdout.strip()}")
+
+
+def new_tab_urls(packet, token):
+    """URLs that vimium.js's F logged as [token, url] in a resources packet.
+
+    Pages can log too, so the token must match and the URL must be openable.
+    """
+    for kind, resources in packet.get("array", []):
+        if kind != "console-message":
+            continue
+        for resource in resources:
+            arguments = resource.get("arguments")
+            if (isinstance(arguments, list) and len(arguments) == 2 and arguments[0] == token
+                    and isinstance(arguments[1], str) and arguments[1].startswith(URL_SCHEMES)):
+                yield arguments[1]
+
+
+def watch_pages(port, script, visits, token):
     devtools = Devtools(port)
     devtools.send({"to": "root", "type": "listTabs"})
     tab = devtools.wait_for(lambda p: "tabs" in p)["tabs"][0]["actor"]
     devtools.send({"to": tab, "type": "getWatcher"})
     watcher = devtools.wait_for(lambda p: p.get("from") == tab and "actor" in p)["actor"]
+    if token:
+        devtools.send({"to": watcher, "type": "watchResources", "resourceTypes": ["console-message"]})
     # Ladybird announces each new document as a new frame target with its own console.
     devtools.send({"to": watcher, "type": "watchTargets", "targetType": "frame"})
     while True:
         packet = devtools.recv()
-        if packet.get("type") == "target-available-form":
+        kind = packet.get("type")
+        if kind == "target-available-form":
             target = packet["target"]
             if script:
                 devtools.send({"to": target["consoleActor"], "type": "evaluateJSAsync", "text": script})
             if visits:
                 visits.record(target["url"])
+        elif kind == "resources-available-array" and token:
+            for url in new_tab_urls(packet, token):
+                threading.Thread(target=open_tab, args=(url,), daemon=True).start()
 
 
-def watcher(port, script, visits):
+def watcher(port, script, visits, token):
     try:
-        watch_pages(port, script, visits)
+        watch_pages(port, script, visits, token)
     except EOFError:
         pass  # Ladybird exited
     except Exception:
@@ -303,21 +360,25 @@ def main():
     if not vim and not history:
         os.execv(ladybird, [ladybird, "--headless=terminal", *options])
 
+    block = os.environ.get("REX_BLOCK")
     script = None
+    # F opens tabs through Rex, so only a ladybird-mux inside Rex offers it. The
+    # token keeps pages that log by chance from opening tabs.
+    token = None
     if vim:
+        token = block and secrets.token_hex(16)
         with open(VIMIUM_PATH) as f:
-            script = f.read()
+            script = f"{f.read()}({json.dumps({'newTabToken': token})});"
     visits = None
     if history:
         # A temporary profile keeps no history, but its tab is still listed.
         temporary = "--temporary-profile" in options
-        block = os.environ.get("REX_BLOCK")
         visits = Visits(not temporary, block and os.path.join(TABS_DIR, block))
         if not temporary:
             compact_history()
     port = free_port()
     browser = subprocess.Popen([ladybird, "--headless=terminal", f"--devtools={port}", *options])
-    threading.Thread(target=watcher, args=(port, script, visits), daemon=True).start()
+    threading.Thread(target=watcher, args=(port, script, visits, token), daemon=True).start()
     try:
         while True:
             try:

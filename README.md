@@ -99,6 +99,7 @@ With `vim = true`:
 | `H` `L` | History back / forward |
 | `r` | Reload |
 | `f` | Show hints for links, buttons and inputs |
+| `F` | In Rex, show hints for links and open the chosen one in a new [Ladybird tab](#rex) in the background |
 | `gi` | Focus the first text input |
 | `o` | Open a URL, or search DuckDuckGo |
 | `/` | Find in page |
@@ -114,7 +115,10 @@ page that loads.
 
 Limitations:
 
-- One tab. Hints open links in the current tab.
+- One tab per Ladybird. `f` opens links in the current tab. `F` opens a new Rex
+  tab only when `ladybird-mux` runs in Rex and Rex loads the [module](#rex).
+  Outside Rex, `F` goes to the page. `F` hints only `http`, `https` and `file`
+  links.
 - Hints do not reach elements inside iframes.
 - If injection fails, pages load without the keys. Errors go to
   `ladybird-mux.log` in the system temporary directory. Recording errors go
@@ -166,6 +170,9 @@ From the CLI, pass the URL to skip the prompt and always open a new tab:
 rex do ladybird_tab url=https://example.com
 ```
 
+Add `focus=false` to open the tab without switching to it. `F` in a Ladybird
+tab does this, in the tab's own session.
+
 To bind a key, add a line after the `require` in `init.lua`:
 
 ```lua
@@ -179,6 +186,10 @@ listens on `127.0.0.1` while Ladybird runs. Any process running as your user can
 JavaScript in your open pages. `ladybird-mux` holds the only connection
 Ladybird accepts, which limits this but does not remove it. Set both options to
 `false` to keep the port closed.
+
+In Rex with `vim = true`, `F` sends the chosen link through the page's console.
+A page that wraps `console.log` can see the message and then open tabs with
+`http`, `https` or `file` URLs of its choice.
 
 ## License
 
